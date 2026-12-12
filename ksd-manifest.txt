@@ -1,10 +1,10 @@
 KSD-OTA-RELEASE-V1
 project=kindle-smart-display
 channel=stable
-sequence=5
-version=1.2.0
+sequence=6
+version=1.2.1
 expires=1799712000
-size=85156
-sha256=691d51e961fbbf98b610caee5f2e0f5c7c5bd4d508cbf50f5d9e0b8e8c18be7c
-base_sha256=53e4fa7cfbf34e29be2cfa639c23cdf8e2dc4d44bb7710f5ffdd62bb07853f3d
+size=89370
+sha256=3dc8aae437c757e85a6741886d5ac72c4ecdc11554708a1054e40785475e22c1
+base_sha256=691d51e961fbbf98b610caee5f2e0f5c7c5bd4d508cbf50f5d9e0b8e8c18be7c
 payload=ksd-main.lua

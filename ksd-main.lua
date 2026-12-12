@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.2.0 experimental (descoberta Magic Home; base V1.1.1 validada).
+-- Kindle Smart Display — V1.2.1 experimental (consulta TCP Magic Home; base V1.2.0).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -928,6 +928,88 @@ function DigitalClock:_showMagicResults()
     UIManager:show(InfoMessage:new{text=message})
 end
 
+-- Read-only TCP state query; no IP addresses are embedded or persisted.
+local function privateMagicIP(ip)
+    if type(ip)~="string" then return nil end
+    ip=ip:match("^%s*(.-)%s*$")
+    local a,b,c,d=ip:match("^(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)$")
+    if not a then return nil end
+    a,b,c,d=tonumber(a),tonumber(b),tonumber(c),tonumber(d)
+    if a>255 or b>255 or c>255 or d>255 or d==0 or d==255 then return nil end
+    if not (a==10 or (a==172 and b>=16 and b<=31) or (a==192 and b==168)) then return nil end
+    return string.format("%d.%d.%d.%d",a,b,c,d)
+end
+
+local function decodeMagicState(data)
+    if type(data)~="string" or #data~=14 or data:byte(1)~=0x81 then return nil,"Formato de resposta desconhecido" end
+    local sum=0
+    for i=1,13 do sum=(sum+data:byte(i))%256 end
+    if sum~=data:byte(14) then return nil,"Checksum incorreto" end
+    local p=data:byte(3)
+    if p~=0x23 and p~=0x24 then return nil,"Estado de energia desconhecido" end
+    local hex={}
+    for i=1,14 do hex[i]=string.format("%02X",data:byte(i)) end
+    return {model=data:byte(2),on=p==0x23,r=data:byte(7),g=data:byte(8),b=data:byte(9),hex=table.concat(hex,"-")}
+end
+
+local function queryMagicState(ip)
+    ip=privateMagicIP(ip)
+    if not ip then return nil,"Informe um IPv4 privado válido" end
+    local tcp
+    local ok,result,reason=pcall(function()
+        local socket=require("socket")
+        tcp=assert(socket.tcp())
+        local deadline=socket.gettime()+5
+        local function timeout()
+            local remaining=deadline-socket.gettime()
+            assert(remaining>0,"Tempo limite atingido")
+            assert(tcp:settimeout(remaining,"t"))
+            assert(tcp:settimeout(remaining,"b"))
+        end
+        timeout(); assert(tcp:connect(ip,5577))
+        timeout(); assert(tcp:send(string.char(0x81,0x8A,0x8B,0x96)))
+        timeout(); local data,err=tcp:receive(14)
+        if not data then return nil,"Resposta incompleta: "..tostring(err) end
+        return decodeMagicState(data)
+    end)
+    if tcp then pcall(tcp.close,tcp) end
+    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
+    return result,reason
+end
+
+function DigitalClock:_showMagicIPDialog()
+    self:_cancelMagicScan()
+    if not self.preview.wifi or self:_wifiState()==false then
+        UIManager:show(InfoMessage:new{text="Conecte o Kindle à rede Wi-Fi local.",timeout=4});return
+    end
+    local InputDialog=require("ui/widget/inputdialog")
+    local dialog
+    dialog=InputDialog:new{
+        title="Consultar IP — Magic Home",input=self.magic_last_ip or "",input_type="text",
+        buttons={{{text="Cancelar",id="close",callback=function() UIManager:close(dialog); self:_resetReturnTimer() end},
+        {text="Consultar",is_enter_default=true,callback=function()
+            local ip=privateMagicIP(dialog:getInputText())
+            if not ip then UIManager:show(InfoMessage:new{text="Digite um IPv4 privado válido.",timeout=3});return end
+            UIManager:close(dialog)
+            if not self.panel_open then return end
+            self.magic_last_ip=ip -- RAM only; never included in the OTA payload or persisted.
+            self:_resetReturnTimer()
+            local state,err=queryMagicState(ip)
+            local message
+            if state then
+                self.magic_status="TCP OK · Simulação"
+                message=string.format("IP: %s\nTCP: 5577\nResposta: 14 bytes\nChecksum: OK\nModelo: 0x%02X\nEstado: %s\nRGB: %d / %d / %d\n\n%s\n\nConsulta somente. Nenhuma fita acionada.",ip,state.model,state.on and "Ligada" or "Desligada",state.r,state.g,state.b,state.hex)
+            else
+                self.magic_status="TCP falhou · Simulação"
+                message="IP: "..ip.."\nFalha: "..tostring(err).."\nConfira a rede local e o IP. Nenhuma fita acionada."
+            end
+            self:_resetReturnTimer();self:_panelRedraw()
+            UIManager:show(InfoMessage:new{text=message})
+        end}}},
+    }
+    UIManager:show(dialog);dialog:onShowKeyboard()
+end
+
 function DigitalClock:_startMagicScan()
     if self.magic_udp then return end
     -- Do not require internet connectivity; only the local radio is needed.
@@ -1421,7 +1503,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
             local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
         end
-        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.0",860,707,136,40,20,false,"right")
+        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.1",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
@@ -1458,7 +1540,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
             local yy=120+(i-1)*132;local on=self.scene==i
             frame(687,yy,312,115,17,on);icon(({"lotus","book","film","moon"})[i],710,yy+28,59,on);rect(787,yy+24,2,66,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,807,yy+30,176,55,29,true,"left",on)
         end
-        rect(24,669,976,2);frame(24,675,410,35,8);text("Buscar dispositivos Magic Home",24,675,410,35,21,true);text(self.magic_status or "Controles simulados",446,675,550,35,20,false,"right")
+        rect(24,669,976,2);frame(24,675,205,35,8);text("Busca automática",24,675,205,35,19,true);frame(237,675,197,35,8);text("Consultar IP",237,675,197,35,19,true);text(self.magic_status or "Controles simulados",446,675,550,35,20,false,"right")
     else
         header(true)
         local f=self.forecast or {hourly={},daily={}};local c=f.current or {}
@@ -1596,8 +1678,10 @@ function DigitalClock:onPanelTap(_,ges)
         self:_showAlertDetails()
     elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
     elseif self.page==2 then
-        if inside(24,675,410,35) then
+        if inside(24,675,205,35) then
             self:_startMagicScan(); self:_resetReturnTimer(); return true
+        elseif inside(237,675,197,35) then
+            self:_resetReturnTimer(); self:_showMagicIPDialog(); return true
         end
         for i,l in ipairs(self.lights) do
             local yy=140+(i-1)*169
