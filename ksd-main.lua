@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.2.2 experimental (cadastro local e estados reais; base V1.2.1).
+-- Kindle Smart Display — V1.2.3 experimental (cadastro assistido TCP; base funcional V1.2.2).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -908,6 +908,7 @@ local function parseMagicHomeReply(payload, sender)
 end
 
 function DigitalClock:_cancelMagicScan()
+    self:_cancelMagicTCPScan()
     if self.magic_poll then UIManager:unschedule(self.magic_poll); self.magic_poll=nil end
     if self.magic_udp then pcall(self.magic_udp.close,self.magic_udp); self.magic_udp=nil end
     if self.magic_status=="Buscando..." then self.magic_status="Busca cancelada · Simulação" end
@@ -954,14 +955,14 @@ local function decodeMagicState(data)
     return {model=data:byte(2),on=p==0x23,r=data:byte(7),g=data:byte(8),b=data:byte(9),mode=data:byte(4),hex=table.concat(hex,"-")}
 end
 
-local function queryMagicState(ip)
+local function queryMagicState(ip,limit)
     ip=privateMagicIP(ip)
     if not ip then return nil,"Informe um IPv4 privado válido" end
     local tcp
     local ok,result,reason=pcall(function()
         local socket=require("socket")
         tcp=assert(socket.tcp())
-        local deadline=socket.gettime()+5
+        local deadline=socket.gettime()+(limit or 5)
         local function timeout()
             local remaining=deadline-socket.gettime()
             assert(remaining>0,"Tempo limite atingido")
@@ -1034,8 +1035,8 @@ local function cleanMagicRegistry(saved)
         local v=saved[tostring(i)]
         if type(v)=="table" then
             local ip,mac=privateMagicIP(v.ip),magicMAC(v.mac)
-            if ip and mac and not ips[ip] and not macs[mac] then
-                out[tostring(i)]={ip=ip,mac=mac};ips[ip]=true;macs[mac]=true
+            if ip and not ips[ip] and (not mac or not macs[mac]) then
+                out[tostring(i)]={ip=ip,mac=mac};ips[ip]=true;if mac then macs[mac]=true end
             end
         end
     end
@@ -1080,12 +1081,13 @@ function DigitalClock:_applyMagicReading(i,state,err)
 end
 function DigitalClock:_startMagicRefresh()
     self:_cancelMagicRefresh()
+    self:_cancelMagicScan()
     if not self:_magicVisible() then return end
     self:_invalidateMagicStates()
     self.scene=0
     local total=0
     for i=1,3 do if self.magic_registry[tostring(i)] then total=total+1 end end
-    if total==0 then self.magic_status="Toque no nome para cadastrar";self:_panelRedraw();return end
+    if total==0 then self.magic_status="Use Cadastrar fitas";self:_panelRedraw();return end
     if not self:_magicOnline() then
         for i,l in ipairs(self.lights) do if self.magic_registry[tostring(i)] then l.status="Wi-Fi indisponível" end end
         self.magic_status="Wi-Fi indisponível";self:_panelRedraw();return
@@ -1142,7 +1144,7 @@ function DigitalClock:_showMagicRegistryDialog(index)
     end
     dialog=InputDialog:new{
         title=self.lights[index].name.." — IP, MAC (12 dígitos hex.)",
-        input=old and (old.ip..", "..old.mac) or "",input_type="text",
+        input=old and (old.ip..", "..(old.mac or "")) or "",input_type="text",
         buttons={{{text="Cancelar",id="close",callback=finish},
         {text="Remover",callback=function()
             if not self.panel_open then UIManager:close(dialog);return end
@@ -1165,6 +1167,175 @@ function DigitalClock:_showMagicRegistryDialog(index)
         end}}},
     }
     UIManager:show(dialog);dialog:onShowKeyboard()
+end
+
+-- Local /24 discovery only. The kernel routing table is the source of the subnet;
+-- never embed the owner's addresses or send probes outside the connected subnet.
+local function magicSubnet()
+    local file=io.open('/proc/net/route','r')
+    if not file then return nil,'Tabela de rotas indisponível' end
+    local routes={}
+    local defaults={}
+    for line in file:lines() do
+        local iface,dest,gw,flags,mask=line:match('^(%S+)%s+(%x+)%s+(%x+)%s+(%x+)%s+%S+%s+%S+%s+%S+%s+(%x+)')
+        local f=flags and tonumber(flags,16)
+        if f and f%2==1 and iface~='lo' then
+            if dest=='00000000' and gw~='00000000' then defaults[iface]=true end
+            if gw=='00000000' and mask=='00FFFFFF' and #dest==8 and dest:sub(1,2)=='00' then
+                local prefix=string.format('%d.%d.%d.',tonumber(dest:sub(7,8),16),tonumber(dest:sub(5,6),16),tonumber(dest:sub(3,4),16))
+                if privateMagicIP(prefix..'1') then routes[#routes+1]={iface=iface,prefix=prefix} end
+            end
+        end
+    end
+    file:close()
+    if #routes==1 then return routes[1] end
+    local selected
+    for _,r in ipairs(routes) do
+        if defaults[r.iface] then
+            if selected then return nil,'Mais de uma rede local possível' end
+            selected=r
+        end
+    end
+    return selected, selected and nil or 'Busca requer uma rota local IPv4 /24 identificável'
+end
+local function magicARP(route)
+    local entries={}
+    local file=io.open('/proc/net/arp','r')
+    if not file then return entries end
+    for line in file:lines() do
+        local ip,flags,mac,iface=line:match('^(%S+)%s+%S+%s+(%S+)%s+(%S+)%s+%S+%s+(%S+)')
+        local f=flags and tonumber(flags)
+        if ip and iface==route.iface and ip:sub(1,#route.prefix)==route.prefix and privateMagicIP(ip)
+            and f and math.floor(f/2)%2==1 then entries[ip]=magicMAC(mac) end
+    end
+    file:close()
+    return entries
+end
+function DigitalClock:_closeMagicWizard()
+    if self.magic_wizard then
+        local dialog=self.magic_wizard;self.magic_wizard=nil;UIManager:close(dialog)
+    end
+end
+function DigitalClock:_cancelMagicTCPScan()
+    if self.magic_tcp_poll then
+        UIManager:unschedule(self.magic_tcp_poll);self.magic_tcp_poll=nil
+        self.magic_status='Busca cancelada'
+    end
+    self:_closeMagicWizard()
+end
+function DigitalClock:_showMagicWizard(results,route)
+    if not self:_magicVisible() then return end
+    local ButtonDialog=require('ui/widget/buttondialog')
+    local chosen,used={},{}
+    local function finish()
+        self:_closeMagicWizard();self:_resetReturnTimer();self:_startMagicRefresh()
+    end
+    local function dialog(title,rows)
+        self:_closeMagicWizard();self:_cancelReturnTimer()
+        self.magic_wizard=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
+        UIManager:show(self.magic_wizard)
+    end
+    local step
+    step=function(i)
+        if not self:_magicVisible() or not self:_magicOnline() then finish();return end
+        if i==4 then
+            local lines={'Confirmar associação das fitas?','Confira os IPs com o aplicativo Magic Home.'}
+            for j=1,3 do lines[#lines+1]=self.lights[j].name..': '..chosen[tostring(j)].ip end
+            lines[#lines+1]='MAC obtido da rede quando disponível; não autenticado.'
+            dialog(table.concat(lines,'\n'),{{{text='Cancelar',callback=finish},{text='Cadastrar todas',callback=function()
+                if not self:_magicVisible() or not self:_magicOnline() then finish();return end
+                -- Revalidate the route and each selected endpoint before committing all three.
+                local current=magicSubnet()
+                if not current or current.iface~=route.iface or current.prefix~=route.prefix then
+                    finish();UIManager:show(InfoMessage:new{text='Rede alterada. Faça uma nova busca.'});return
+                end
+                for j=1,3 do
+                    local e=chosen[tostring(j)]
+                    local state=queryMagicState(e.ip,1.5)
+                    local mac=magicARP(route)[e.ip]
+                    if not state or state.model~=0x33 or (e.mac and mac and e.mac~=mac) then
+                        finish();UIManager:show(InfoMessage:new{text='Dispositivo indisponível ou identidade alterada. Cadastro anterior preservado.'});return
+                    end
+                    e.mac=mac or e.mac
+                end
+                local clean=cleanMagicRegistry(chosen)
+                if not (clean['1'] and clean['2'] and clean['3']) then
+                    finish();UIManager:show(InfoMessage:new{text='IP ou MAC duplicado. Cadastro anterior preservado.'});return
+                end
+                local old=self.magic_registry
+                if not self:_savePanelSettings('magic_registry_v1',clean) then
+                    if self.persistence then pcall(self.persistence.saveSetting,self.persistence,'magic_registry_v1',old) end
+                    finish();UIManager:show(InfoMessage:new{text='Falha ao salvar cadastro.'});return
+                end
+                self.magic_registry=clean
+                finish()
+            end}}})
+            return
+        end
+        local rows={}
+        for _,v in ipairs(results) do
+            local candidate=v
+            if not used[candidate.ip] then
+                rows[#rows+1]={{text=candidate.ip..'  |  '..(candidate.mac or 'MAC não disponível'),callback=function()
+                    if not self:_magicVisible() then finish();return end
+                    chosen[tostring(i)]={ip=candidate.ip,mac=candidate.mac};used[candidate.ip]=true;step(i+1)
+                end}}
+            end
+        end
+        rows[#rows+1]={{text='Cancelar',callback=finish}}
+        dialog('Associar '..self.lights[i].name..' ('..i..'/3)\nSelecione o IP mostrado no aplicativo.',rows)
+    end
+    step(1)
+end
+function DigitalClock:_startMagicTCPScan()
+    self:_cancelMagicRefresh();self:_cancelMagicScan()
+    if not self:_magicVisible() or not self:_magicOnline() then
+        UIManager:show(InfoMessage:new{text='Conecte o Kindle à rede Wi-Fi local.'});return
+    end
+    local route,err=magicSubnet()
+    if not route then UIManager:show(InfoMessage:new{text=err..'. O cadastro manual continua disponível.'});return end
+    local arp=magicARP(route)
+    local candidates,seen={},{}
+    local function add(ip) if not seen[ip] then seen[ip]=true;candidates[#candidates+1]=ip end end
+    -- Prioritize known neighbors; then try the remaining addresses in the same /24.
+    local prior={}
+    for ip in pairs(arp) do prior[#prior+1]=ip end
+    table.sort(prior,function(a,b)return tonumber(a:match('(%d+)$'))<tonumber(b:match('(%d+)$')) end)
+    for _,ip in ipairs(prior) do add(ip) end
+    for n=1,254 do add(route.prefix..n) end
+    local results,idx={},0
+    self.magic_status='Buscando 0/3';self:_panelRedraw();self:_resetReturnTimer()
+    local poll
+    poll=function()
+        if self.magic_tcp_poll~=poll then return end
+        if not self:_magicVisible() or not self:_magicOnline() then self:_cancelMagicTCPScan();return end
+        local current=magicSubnet()
+        if not current or current.iface~=route.iface or current.prefix~=route.prefix then
+            self:_cancelMagicTCPScan();self:_panelRedraw();return
+        end
+        idx=idx+1
+        local ip=candidates[idx]
+        if ip then
+            local state=queryMagicState(ip,0.65)
+            if state and state.model==0x33 then
+                results[#results+1]={ip=ip,mac=magicARP(route)[ip]}
+                self.magic_status='Encontradas '..#results..'/3';self:_panelRedraw()
+            elseif idx%8==0 then
+                self.magic_status='Busca '..idx..'/254 · '..#results..'/3';self:_panelRedraw()
+            end
+        end
+        if #results>=3 or not ip or idx>=#candidates then
+            self.magic_tcp_poll=nil;self:_resetReturnTimer()
+            self.magic_status=#results..'/3 encontradas';self:_panelRedraw()
+            if #results==3 then
+                table.sort(results,function(a,b)return tonumber(a.ip:match('(%d+)$'))<tonumber(b.ip:match('(%d+)$')) end)
+                self:_showMagicWizard(results,route)
+            else UIManager:show(InfoMessage:new{text='Encontradas '..#results..' de 3. Confira se as três fitas estão energizadas e tente novamente. Cadastro anterior preservado.'}) end
+            return
+        end
+        self:_resetReturnTimer();UIManager:scheduleIn(0.05,poll)
+    end
+    self.magic_tcp_poll=poll;UIManager:scheduleIn(0.1,poll)
 end
 
 function DigitalClock:_startMagicScan()
@@ -1388,7 +1559,7 @@ end
 
 function DigitalClock:_resetReturnTimer()
     self:_cancelReturnTimer()
-    if not self.panel_open or self.return_suspended or not self.preview or not self.preview.auto
+    if self.magic_wizard or not self.panel_open or self.return_suspended or not self.preview or not self.preview.auto
         or (self.page == 1 and not self.settings_open) then return end
     local delay = self.preview.timeout
     local callback
@@ -1663,7 +1834,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
             local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
         end
-        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.2",860,707,136,40,20,false,"right")
+        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.3",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
@@ -1700,7 +1871,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
             local yy=120+(i-1)*132;local on=self.scene==i
             frame(687,yy,312,115,17,on);icon(({"lotus","book","film","moon"})[i],710,yy+28,59,on);rect(787,yy+24,2,66,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,807,yy+30,176,55,29,true,"left",on)
         end
-        rect(24,669,976,2);frame(24,675,205,35,8);text("Atualizar estados",24,675,205,35,19,true);frame(237,675,197,35,8);text("Consultar IP",237,675,197,35,19,true);text(self.magic_status or "Somente leitura",446,675,550,35,20,false,"right")
+        rect(24,669,976,2);frame(24,675,150,35,8);text("Atualizar",24,675,150,35,19,true);frame(182,675,203,35,8);text(self.magic_tcp_poll and "Cancelar busca" or "Cadastrar fitas",182,675,203,35,19,true);frame(393,675,155,35,8);text("Consultar IP",393,675,155,35,19,true);text(self.magic_status or "Somente leitura",556,675,440,35,18,false,"right")
     else
         header(true)
         local f=self.forecast or {hourly={},daily={}};local c=f.current or {}
@@ -1841,9 +2012,11 @@ function DigitalClock:onPanelTap(_,ges)
         self:_showAlertDetails()
     elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
     elseif self.page==2 then
-        if inside(24,675,205,35) then
+        if inside(24,675,150,35) then
             self:_resetReturnTimer();self:_startMagicRefresh();return true
-        elseif inside(237,675,197,35) then
+        elseif inside(182,675,203,35) then
+            if self.magic_tcp_poll then self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw() else self:_startMagicTCPScan() end;return true
+        elseif inside(393,675,155,35) then
             self:_resetReturnTimer();self:_showMagicIPDialog();return true
         end
         for i,l in ipairs(self.lights) do
