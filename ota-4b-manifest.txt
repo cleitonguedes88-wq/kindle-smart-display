@@ -1,0 +1,8 @@
+KSD-OTA-TEST-V1
+project=kindle-smart-display
+channel=test-only
+sequence=2
+expires=1799712000
+size=53
+sha256=e56c83629ce134f5ecb40acb949f5b667018dc9923ba70006855e96a47b1cd88
+payload=ota-4b-payload.txt
