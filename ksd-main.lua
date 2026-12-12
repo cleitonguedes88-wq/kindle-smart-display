@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.2.5 experimental (intensidade RGB; base funcional V1.2.4).
+-- Kindle Smart Display — V1.2.6 experimental (cenas locais; base funcional V1.2.5).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -608,6 +608,7 @@ function DigitalClock:showClock()
     self.magic_status, self.magic_results = "Somente leitura", {}
     self:_loadPanelPreferences()
     self:_loadMagicRegistry()
+    self:_loadMagicScenes()
     self:_updateNightTheme()
     self.forecast, self.forecast_stamp = nil, nil
     -- Reserve a narrow footer for the four page dots; preserve the clock card dimensions.
@@ -1392,6 +1393,152 @@ function DigitalClock:_adjustMagicBrightness(i,delta)
     self:_resetReturnTimer();self:_panelRedraw()
 end
 
+-- Local scenes: fixed RGB for powered-on strips; powered-off strips store power only.
+local MAGIC_SCENE_NAMES={"Relaxar","Leitura","Filme","Dormir"}
+local function sceneByte(v)
+    return type(v)=="number" and v>=0 and v<=255 and v==math.floor(v)
+end
+local function cleanMagicScenes(raw)
+    local out={}
+    if type(raw)~="table" then return out end
+    for n=1,4 do
+        local key=tostring(n);local s=raw[key]
+        if type(s)=="table" then
+            local entries,seen={},{};local valid=true
+            for i=1,3 do
+                local e=s[tostring(i)]
+                local mac=type(e)=="table" and magicMAC(e.mac)
+                if not mac or seen[mac] or type(e.on)~="boolean" or
+                    (e.on and not (sceneByte(e.r) and sceneByte(e.g) and sceneByte(e.b))) then valid=false;break end
+                seen[mac]=true
+                entries[tostring(i)]={mac=mac,on=e.on}
+                if e.on then local t=entries[tostring(i)];t.r,t.g,t.b=e.r,e.g,e.b end
+            end
+            if valid then out[key]=entries end
+        end
+    end
+    return out
+end
+function DigitalClock:_loadMagicScenes()
+    local saved
+    if self.persistence then
+        local ok,v=pcall(self.persistence.readSetting,self.persistence,"magic_scenes_v1")
+        if ok then saved=v end
+    end
+    self.magic_scenes=cleanMagicScenes(saved)
+end
+local function magicSceneRead(entry)
+    if not entry or not magicMAC(entry.mac) then return nil,"Cadastro ou MAC ausente" end
+    local state,err=queryMagicState(entry.ip,1.5)
+    if not state or state.model~=0x33 then return nil,err or "Modelo não confirmado" end
+    local identity,why=magicPowerIdentity(entry)
+    if not identity then return nil,why end
+    return state
+end
+local function magicSceneMatches(state,target)
+    if not state or state.model~=0x33 or state.on~=target.on then return false end
+    if not target.on then return true end
+    return magicBrightnessMatches(state,target)
+end
+function DigitalClock:_magicSceneNotice(msg)
+    self:_resetReturnTimer();self:_panelRedraw()
+    UIManager:show(InfoMessage:new{text=msg})
+end
+function DigitalClock:_captureMagicScene(index)
+    if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
+    local next_scenes=cleanMagicScenes(self.magic_scenes);local captured={}
+    for i=1,3 do
+        local key=tostring(i);local entry=self.magic_registry[key]
+        local state,err=magicSceneRead(entry)
+        self:_applyMagicReading(i,state,err)
+        if not state or (state.on and state.mode~=0x61) then
+            self.scene=0;self.magic_status="Cena não salva"
+            self:_magicSceneNotice(self.lights[i].name..": "..(err or "selecione uma cor fixa")..". Cena anterior preservada.");return
+        end
+        local e={mac=magicMAC(entry.mac),on=state.on}
+        if state.on then e.r,e.g,e.b=state.r,state.g,state.b end
+        captured[key]=e
+    end
+    next_scenes[tostring(index)]=captured
+    next_scenes=cleanMagicScenes(next_scenes)
+    if not next_scenes[tostring(index)] then self:_magicSceneNotice("Cadastro inválido. Cena anterior preservada.");return end
+    local old=self.magic_scenes
+    if not self:_savePanelSettings("magic_scenes_v1",next_scenes) then
+        if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"magic_scenes_v1",old) end
+        self:_magicSceneNotice("Falha ao salvar cena.");return
+    end
+    self.magic_scenes=next_scenes;self.scene=index;self.magic_status="Cena salva · 3/3"
+    self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." salva. Nenhuma fita foi acionada.")
+end
+-- A scene is not atomic across controllers: stop on the first failed step, never retry writes.
+function DigitalClock:_applyMagicScene(index)
+    if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
+    local target=cleanMagicScenes(self.magic_scenes)[tostring(index)]
+    if not target then self:_magicSceneNotice("Salve a cena primeiro.");return end
+    self.scene=0
+    local function failure(i,reason,completed,preflight)
+        self.magic_status=preflight and "Cena bloqueada" or (completed.."/3 · cena incompleta")
+        self:_magicSceneNotice(self.lights[i].name..": "..tostring(reason or "estado não confirmado")..
+            (preflight and ". Nenhum comando enviado." or ". Cena incompleta; alterações anteriores podem permanecer. Atualize os estados. Nenhum reenvio automático."))
+    end
+    -- Validate all associations and all endpoints before sending any write.
+    for i=1,3 do
+        local key=tostring(i);local entry=self.magic_registry[key]
+        if not entry or magicMAC(entry.mac)~=target[key].mac then failure(i,"Associação alterada; salve a cena novamente",0,true);return end
+        local state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+        if not state then failure(i,err,0,true);return end
+    end
+    local socket=require("socket")
+    for i=1,3 do
+        local key=tostring(i);local entry=self.magic_registry[key];local want=target[key]
+        local state,err=magicSceneRead(entry)
+        if not state then self:_applyMagicReading(i,nil,err);failure(i,err,i-1,false);return end
+        if state.on~=want.on then
+            local sent,why=sendMagicPower(entry,want.on)
+            socket.sleep(0.25)
+            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+            if not sent or not state or state.on~=want.on then failure(i,why or err,i-1,false);return end
+        end
+        -- Off snapshots do not write color. If powering on, power may briefly restore the previous color.
+        if want.on and not magicSceneMatches(state,want) then
+            local sent,why=sendMagicBrightness(entry,want)
+            socket.sleep(0.25)
+            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+            if not sent or not magicSceneMatches(state,want) then failure(i,why or err,i-1,false);return end
+        end
+        self:_applyMagicReading(i,state)
+    end
+    -- Final readback of every target, since another app may change a strip during the operation.
+    local matched=0
+    for i=1,3 do
+        local key=tostring(i);local state,err=magicSceneRead(self.magic_registry[key]);self:_applyMagicReading(i,state,err)
+        if magicSceneMatches(state,target[key]) then matched=matched+1 end
+    end
+    if matched==3 then self.scene=index;self.magic_status="Cena aplicada · 3/3";self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." aplicada. 3/3 confirmadas.")
+    else self.magic_status=matched.."/3 · cena incompleta";self:_magicSceneNotice("Nem todos os estados foram confirmados. Atualize antes de tentar novamente.") end
+end
+function DigitalClock:_showMagicSceneDialog(index)
+    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then
+        UIManager:show(InfoMessage:new{text="Conclua a consulta ou cadastro primeiro.",timeout=4});return
+    end
+    local ButtonDialog=require("ui/widget/buttondialog")
+    self.magic_scenes=self.magic_scenes or {}
+    local saved=self.magic_scenes[tostring(index)]
+    local function close() self:_closeMagicWizard();self:_resetReturnTimer() end
+    local function show(title,rows)
+        self:_closeMagicWizard();self:_cancelReturnTimer()
+        self.magic_wizard=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
+        UIManager:show(self.magic_wizard)
+    end
+    local rows={}
+    if saved then rows[#rows+1]={{text="Aplicar cena",callback=function() close();self:_applyMagicScene(index) end}} end
+    rows[#rows+1]={{text=saved and "Substituir pela iluminação atual" or "Salvar iluminação atual",callback=function()
+        show("Salvar "..MAGIC_SCENE_NAMES[index].."?\n"..(saved and "Substitui a cena anterior.\n" or "").."Apenas consulta as três fitas.",{{{text="Cancelar",callback=close},{text="Salvar",callback=function() close();self:_captureMagicScene(index) end}}})
+    end}}
+    rows[#rows+1]={{text="Cancelar",callback=close}}
+    show(MAGIC_SCENE_NAMES[index]..(saved and " — salva" or " — não configurada"),rows)
+end
+
 function DigitalClock:_closeMagicWizard()
     if self.magic_wizard then
         local dialog=self.magic_wizard;self.magic_wizard=nil;UIManager:close(dialog)
@@ -2015,7 +2162,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
             local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
         end
-        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.5",860,707,136,40,20,false,"right")
+        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.6",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
@@ -2208,7 +2355,7 @@ function DigitalClock:onPanelTap(_,ges)
             if inside(551,yy+45,65,50) then self:_adjustMagicBrightness(i,10);return true end
         end
         for i=1,4 do if inside(687,120+(i-1)*132,312,115) then
-            self:_resetReturnTimer();UIManager:show(InfoMessage:new{text="Cenas ainda bloqueadas nesta versão.",timeout=3});return true
+            self:_showMagicSceneDialog(i);return true
         end end
     end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
