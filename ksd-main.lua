@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.2.1 experimental (consulta TCP Magic Home; base V1.2.0).
+-- Kindle Smart Display — V1.2.2 experimental (cadastro local e estados reais; base V1.2.1).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -603,10 +603,11 @@ function DigitalClock:showClock()
     self.page, self.settings_open = 1, false
     self.return_suspended = false
     self:_cancelReturnTimer()
-    self.lights = {{name="Cabeceira",on=true,level=70},{name="Mesa",on=true,level=45},{name="Painel",on=true,level=100}}
+    self.lights = {{name="Cabeceira"},{name="Mesa"},{name="Parede"}}
     self.scene = 0
-    self.magic_status, self.magic_results = "Controles simulados", {}
+    self.magic_status, self.magic_results = "Somente leitura", {}
     self:_loadPanelPreferences()
+    self:_loadMagicRegistry()
     self:_updateNightTheme()
     self.forecast, self.forecast_stamp = nil, nil
     -- Reserve a narrow footer for the four page dots; preserve the clock card dimensions.
@@ -851,6 +852,7 @@ function DigitalClock:_applyWifi(wanted, interactive)
         return false
     end
     if not wanted then
+        self:_cancelMagicRefresh();self:_invalidateMagicStates()
         self:_cancelMagicScan()
         self:_cancelWeather()
         self:_cancelAlerts()
@@ -949,7 +951,7 @@ local function decodeMagicState(data)
     if p~=0x23 and p~=0x24 then return nil,"Estado de energia desconhecido" end
     local hex={}
     for i=1,14 do hex[i]=string.format("%02X",data:byte(i)) end
-    return {model=data:byte(2),on=p==0x23,r=data:byte(7),g=data:byte(8),b=data:byte(9),hex=table.concat(hex,"-")}
+    return {model=data:byte(2),on=p==0x23,r=data:byte(7),g=data:byte(8),b=data:byte(9),mode=data:byte(4),hex=table.concat(hex,"-")}
 end
 
 local function queryMagicState(ip)
@@ -997,14 +999,169 @@ function DigitalClock:_showMagicIPDialog()
             local state,err=queryMagicState(ip)
             local message
             if state then
-                self.magic_status="TCP OK · Simulação"
+                self.magic_status="Consulta TCP OK"
                 message=string.format("IP: %s\nTCP: 5577\nResposta: 14 bytes\nChecksum: OK\nModelo: 0x%02X\nEstado: %s\nRGB: %d / %d / %d\n\n%s\n\nConsulta somente. Nenhuma fita acionada.",ip,state.model,state.on and "Ligada" or "Desligada",state.r,state.g,state.b,state.hex)
             else
-                self.magic_status="TCP falhou · Simulação"
+                self.magic_status="Consulta TCP falhou"
                 message="IP: "..ip.."\nFalha: "..tostring(err).."\nConfira a rede local e o IP. Nenhuma fita acionada."
             end
             self:_resetReturnTimer();self:_panelRedraw()
             UIManager:show(InfoMessage:new{text=message})
+        end}}},
+    }
+    UIManager:show(dialog);dialog:onShowKeyboard()
+end
+
+
+-- Local registry only. MAC is owner-entered metadata, not authenticated by TCP.
+local function magicMAC(value)
+    if type(value)~="string" then return nil end
+    value=value:gsub("[:-]", ""):upper()
+    if #value~=12 or not value:match("^%x+$") or value=="000000000000" or value=="FFFFFFFFFFFF" then return nil end
+    return value
+end
+local function magicEntry(text)
+    if type(text)~="string" then return nil end
+    local ip,mac=text:match("^%s*([%d.]+)%s*[,; ]%s*([%x:%-]+)%s*$")
+    ip,mac=privateMagicIP(ip),magicMAC(mac)
+    if not ip or not mac then return nil end
+    return {ip=ip,mac=mac}
+end
+local function cleanMagicRegistry(saved)
+    local out,ips,macs={},{},{}
+    if type(saved)~="table" then return out end
+    for i=1,3 do
+        local v=saved[tostring(i)]
+        if type(v)=="table" then
+            local ip,mac=privateMagicIP(v.ip),magicMAC(v.mac)
+            if ip and mac and not ips[ip] and not macs[mac] then
+                out[tostring(i)]={ip=ip,mac=mac};ips[ip]=true;macs[mac]=true
+            end
+        end
+    end
+    return out
+end
+function DigitalClock:_loadMagicRegistry()
+    local saved
+    if self.persistence then
+        local ok,v=pcall(self.persistence.readSetting,self.persistence,"magic_registry_v1")
+        if ok then saved=v end
+    end
+    self.magic_registry=cleanMagicRegistry(saved)
+    self:_invalidateMagicStates()
+end
+function DigitalClock:_invalidateMagicStates()
+    for i,l in ipairs(self.lights or {}) do
+        l.on=nil;l.level=nil;l.checked=nil
+        l.status=self.magic_registry and self.magic_registry[tostring(i)] and "A consultar" or "Toque para cadastrar"
+    end
+end
+function DigitalClock:_cancelMagicRefresh()
+    if self.magic_refresh then UIManager:unschedule(self.magic_refresh);self.magic_refresh=nil end
+end
+function DigitalClock:_magicVisible()
+    return self.panel_open and not self.return_suspended and self.page==2 and not self.settings_open
+end
+function DigitalClock:_magicOnline()
+    return self.preview and self.preview.wifi and self:_wifiState()~=false
+end
+function DigitalClock:_applyMagicReading(i,state,err)
+    local l=self.lights[i];l.on=nil;l.level=nil;l.checked=nil
+    if state and state.model==0x33 then
+        l.on=state.on;l.checked=os.date("%H:%M")
+        -- Relative RGB channel amplitude only, not an independent brightness readback.
+        if state.on and state.mode==0x61 then l.level=math.floor(math.max(state.r,state.g,state.b)*100/255+0.5) end
+        if not state.on then l.level=0 end
+        l.status=(state.on and "Ligada" or "Desligada").." · "..l.checked
+    else
+        l.status=state and "Modelo diferente" or "Indisponível"
+        l.last_error=err
+    end
+end
+function DigitalClock:_startMagicRefresh()
+    self:_cancelMagicRefresh()
+    if not self:_magicVisible() then return end
+    self:_invalidateMagicStates()
+    self.scene=0
+    local total=0
+    for i=1,3 do if self.magic_registry[tostring(i)] then total=total+1 end end
+    if total==0 then self.magic_status="Toque no nome para cadastrar";self:_panelRedraw();return end
+    if not self:_magicOnline() then
+        for i,l in ipairs(self.lights) do if self.magic_registry[tostring(i)] then l.status="Wi-Fi indisponível" end end
+        self.magic_status="Wi-Fi indisponível";self:_panelRedraw();return
+    end
+    self.magic_status="Consultando · somente leitura"
+    local index,good=0,0
+    local callback
+    callback=function()
+        if self.magic_refresh~=callback then return end
+        if not self:_magicVisible() or not self:_magicOnline() then
+            self:_cancelMagicRefresh(); self:_invalidateMagicStates();self.magic_status="Consulta interrompida"
+            if self:_magicVisible() then self:_panelRedraw() end
+            return
+        end
+        repeat index=index+1 until index>3 or self.magic_registry[tostring(index)]
+        if index>3 then
+            self.magic_refresh=nil
+            self.magic_status=good.."/"..total.." OK · somente leitura"
+            self:_panelRedraw();return
+        end
+        local state,err=queryMagicState(self.magic_registry[tostring(index)].ip)
+        self:_applyMagicReading(index,state,err)
+        if state and state.model==0x33 then good=good+1 end
+        self:_panelRedraw()
+        UIManager:scheduleIn(0.15,callback)
+    end
+    self.magic_refresh=callback
+    self:_panelRedraw();UIManager:scheduleIn(0.15,callback)
+end
+function DigitalClock:_saveMagicRegistry(index,entry)
+    local old=self.magic_registry
+    local next_registry=cleanMagicRegistry(old)
+    next_registry[tostring(index)]=entry
+    if not self:_savePanelSettings("magic_registry_v1",next_registry) then
+        -- Avoid leaving a failed write in the settings object's in-memory table.
+        if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"magic_registry_v1",old) end
+        return false
+    end
+    self.magic_registry=next_registry
+    return true
+end
+function DigitalClock:_showMagicRegistryDialog(index)
+    self:_cancelMagicRefresh();self:_cancelMagicScan();self:_resetReturnTimer()
+    local key=tostring(index)
+    local old=self.magic_registry[key]
+    local InputDialog=require("ui/widget/inputdialog")
+    local dialog
+    local function finish()
+        UIManager:close(dialog)
+        if self.panel_open then self:_resetReturnTimer();self:_startMagicRefresh() end
+    end
+    local function notice(message)
+        UIManager:show(InfoMessage:new{text=message,timeout=4})
+    end
+    dialog=InputDialog:new{
+        title=self.lights[index].name.." — IP, MAC (12 dígitos hex.)",
+        input=old and (old.ip..", "..old.mac) or "",input_type="text",
+        buttons={{{text="Cancelar",id="close",callback=finish},
+        {text="Remover",callback=function()
+            if not self.panel_open then UIManager:close(dialog);return end
+            if not self:_saveMagicRegistry(index,nil) then notice("Falha ao salvar cadastro.");return end
+            finish()
+        end},
+        {text="Salvar",is_enter_default=true,callback=function()
+            if not self.panel_open then UIManager:close(dialog);return end
+            self:_resetReturnTimer()
+            local entry=magicEntry(dialog:getInputText())
+            if not entry then notice("Digite IP privado, vírgula e MAC (12 caracteres hexadecimais).") ;return end
+            for k,v in pairs(self.magic_registry) do
+                if k~=key and (entry.ip==v.ip or entry.mac==v.mac) then notice("IP ou MAC já cadastrado em outra fita.");return end
+            end
+            if not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
+            local state=queryMagicState(entry.ip)
+            if not state or state.model~=0x33 then notice("IP não respondeu como modelo 0x33. Cadastro não alterado.");return end
+            if not self:_saveMagicRegistry(index,entry) then notice("Falha ao salvar cadastro.");return end
+            finish()
         end}}},
     }
     UIManager:show(dialog);dialog:onShowKeyboard()
@@ -1239,7 +1396,7 @@ function DigitalClock:_resetReturnTimer()
         if self.returnTimer ~= callback then return end
         self.returnTimer = nil
         if not self.panel_open or self.return_suspended or not self.preview.auto then return end
-        self:_cancelMagicScan()
+        self:_cancelMagicScan();self:_cancelMagicRefresh()
         self.page, self.settings_open = 1, false
         self:_panelRedraw()
     end
@@ -1323,6 +1480,7 @@ function DigitalClock:setupAutoRefreshTime()
     -- Unschedule refresh functions when the clock closes or the device sleeps.
     self.onCloseWidget = function()
         self.panel_open = false
+        self:_cancelMagicRefresh()
         self:_cancelMagicScan()
         self:_cancelReturnTimer()
         self:_startAutoSuspend()
@@ -1334,6 +1492,7 @@ function DigitalClock:setupAutoRefreshTime()
     end
     self.onSuspend = function()
         self.return_suspended = true
+        self:_cancelMagicRefresh();self:_invalidateMagicStates()
         self:_cancelMagicScan()
         self:_cancelReturnTimer()
         self:_cancelWeather()
@@ -1352,6 +1511,7 @@ function DigitalClock:setupAutoRefreshTime()
         self.autoRefreshTime()
         self.autoRefreshDate()
         self.autoCheckBatteryLevel()
+        self:_startMagicRefresh()
     end
 
     -- Preserve the original minute, midnight and battery-check schedules.
@@ -1503,7 +1663,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
             local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
         end
-        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.1",860,707,136,40,20,false,"right")
+        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.2",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
@@ -1530,17 +1690,17 @@ function DigitalClock:_paintDisplay(bb,x,y)
         header(false);rect(666,116,2,519)
         for i,l in ipairs(self.lights) do
             local yy=140+(i-1)*169
-            frame(25,yy,620,140,16);icon("strip",44,yy+35,68);rect(125,yy+40,2,60);text(l.name,143,yy+40,165,60,30,true,"left")
+            frame(25,yy,620,140,16);icon("strip",44,yy+35,68);rect(125,yy+40,2,60);text(l.name,143,yy+24,165,48,29,true,"left");text(l.status or "A consultar",143,yy+73,165,32,17,false,"left")
             frame(315,yy+35,58,70,11,l.on);icon("power",324,yy+50,40,l.on)
             frame(391,yy+45,49,50,8);text("−",391,yy+45,49,50,30,true)
-            text((l.on and l.level or 0).."%",444,yy+45,103,50,29,true)
+            text(l.level==nil and "—" or (l.on and "~" or "")..l.level.."%",444,yy+45,103,50,29,true)
             frame(551,yy+45,65,50,8);text("+",551,yy+45,65,50,30,true)
         end
         for i,name in ipairs({"Relaxar","Leitura","Filme","Dormir"}) do
             local yy=120+(i-1)*132;local on=self.scene==i
             frame(687,yy,312,115,17,on);icon(({"lotus","book","film","moon"})[i],710,yy+28,59,on);rect(787,yy+24,2,66,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,807,yy+30,176,55,29,true,"left",on)
         end
-        rect(24,669,976,2);frame(24,675,205,35,8);text("Busca automática",24,675,205,35,19,true);frame(237,675,197,35,8);text("Consultar IP",237,675,197,35,19,true);text(self.magic_status or "Controles simulados",446,675,550,35,20,false,"right")
+        rect(24,669,976,2);frame(24,675,205,35,8);text("Atualizar estados",24,675,205,35,19,true);frame(237,675,197,35,8);text("Consultar IP",237,675,197,35,19,true);text(self.magic_status or "Somente leitura",446,675,550,35,20,false,"right")
     else
         header(true)
         local f=self.forecast or {hourly={},daily={}};local c=f.current or {}
@@ -1587,12 +1747,14 @@ function DigitalClock:_panelRedraw()
 end
 function DigitalClock:onPanelSwipe(_,ges)
     if not self.panel_open then return end
+    local was_visible=self:_magicVisible()
     ges=ges or _;local dir=ges and ges.direction
     if dir=="south" then self.settings_open=true
     elseif dir=="north" then self.settings_open=false
     elseif not self.settings_open and dir=="west" then self.page=self.page%4+1
     elseif not self.settings_open and dir=="east" then self.page=(self.page+2)%4+1 end
-    if self.settings_open or self.page~=2 then self:_cancelMagicScan() end
+    if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
+    elseif not was_visible then self:_startMagicRefresh() end
     self:_resetReturnTimer()
     self:_panelRedraw();return true
 end
@@ -1605,6 +1767,7 @@ function DigitalClock:onPanelTap(_,ges)
     local x=(ges.pos.x-(self.dimen.x or 0))*1024/self.dimen.w
     local y=(ges.pos.y-(self.dimen.y or 0))*758/self.dimen.h
     local function inside(a,b,w,h) return x>=a and x<a+w and y>=b and y<b+h end
+    local was_visible=self:_magicVisible()
     if self.settings_open then
         if inside(585,704,265,50) then
             local ok, service=pcall(dofile,"/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/service.lua")
@@ -1679,22 +1842,23 @@ function DigitalClock:onPanelTap(_,ges)
     elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
     elseif self.page==2 then
         if inside(24,675,205,35) then
-            self:_startMagicScan(); self:_resetReturnTimer(); return true
+            self:_resetReturnTimer();self:_startMagicRefresh();return true
         elseif inside(237,675,197,35) then
-            self:_resetReturnTimer(); self:_showMagicIPDialog(); return true
+            self:_resetReturnTimer();self:_showMagicIPDialog();return true
         end
         for i,l in ipairs(self.lights) do
             local yy=140+(i-1)*169
-            if inside(315,yy+35,58,70) then l.on=not l.on;if l.on and l.level==0 then l.level=10 end;self.scene=0
-            elseif inside(391,yy+45,49,50) then l.level=math.max(0,l.level-10);l.on=l.level>0;self.scene=0
-            elseif inside(551,yy+45,65,50) then l.level=math.min(100,l.level+10);l.on=true;self.scene=0 end
+            if inside(25,yy,285,140) then self:_showMagicRegistryDialog(i);return true end
+            if inside(315,yy+35,58,70) or inside(391,yy+45,49,50) or inside(551,yy+45,65,50) then
+                self:_resetReturnTimer();UIManager:show(InfoMessage:new{text="Somente leitura nesta versão. Comandos ainda bloqueados.",timeout=3});return true
+            end
         end
         for i=1,4 do if inside(687,120+(i-1)*132,312,115) then
-            self.scene=i;local levels=({{30,20,40},{100,80,60},{15,0,10},{0,0,0}})[i]
-            for j,l in ipairs(self.lights) do l.level=levels[j];l.on=l.level>0 end
+            self:_resetReturnTimer();UIManager:show(InfoMessage:new{text="Cenas ainda bloqueadas nesta versão.",timeout=3});return true
         end end
     end
-    if self.settings_open or self.page~=2 then self:_cancelMagicScan() end
+    if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
+    elseif not was_visible then self:_startMagicRefresh() end
     self:_resetReturnTimer()
     if self:_updateNightTheme() then
         UIManager:setDirty(self,"full",self.dimen)
