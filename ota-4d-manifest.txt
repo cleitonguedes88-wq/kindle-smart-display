@@ -1,0 +1,9 @@
+KSD-OTA-INSTALL-TRIAL-V1
+project=kindle-smart-display
+channel=install-trial
+sequence=3
+expires=1799712000
+size=79044
+sha256=a38bed8a3c00f196aef58631bfcce9bb5010e129b15709bd4324da97aa1665ff
+base_sha256=53ab01d20c9d389ee909c5f64198e5e68e76aca8e96ece64cef08eaeb455a8ee
+payload=ota-4d-main.lua
