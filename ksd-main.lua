@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.1.1 (OTA integrado; base V1.0 validada).
+-- Kindle Smart Display — V1.2.0 experimental (descoberta Magic Home; base V1.1.1 validada).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -605,6 +605,7 @@ function DigitalClock:showClock()
     self:_cancelReturnTimer()
     self.lights = {{name="Cabeceira",on=true,level=70},{name="Mesa",on=true,level=45},{name="Painel",on=true,level=100}}
     self.scene = 0
+    self.magic_status, self.magic_results = "Controles simulados", {}
     self:_loadPanelPreferences()
     self:_updateNightTheme()
     self.forecast, self.forecast_stamp = nil, nil
@@ -850,6 +851,7 @@ function DigitalClock:_applyWifi(wanted, interactive)
         return false
     end
     if not wanted then
+        self:_cancelMagicScan()
         self:_cancelWeather()
         self:_cancelAlerts()
         self.alert_failed=true
@@ -886,6 +888,100 @@ function DigitalClock:_applyWifi(wanted, interactive)
         return false
     end
     return true
+end
+
+-- Read-only LAN discovery. Never send lighting or configuration commands.
+local function parseMagicHomeReply(payload, sender)
+    if type(payload) ~= "string" or #payload > 512 then return nil end
+    payload = payload:gsub("[\r\n%z]+$", "")
+    local ip, mac, model = payload:match("^([%d.]+),([%x:%-]+),([^,]+)$")
+    if not ip or ip ~= sender then return nil end
+    local a,b,c,d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+    if not a or tonumber(a)>255 or tonumber(b)>255 or tonumber(c)>255 or tonumber(d)>255 then return nil end
+    mac = mac:gsub("[:%-]", ""):upper()
+    if #mac ~= 12 or not mac:match("^%x+$") then return nil end
+    -- Treat the label as untrusted identification, not a confirmed model.
+    if #model > 64 or not model:match("^[%w%._%-%s]+$") or model:find("[%c]") then return nil end
+    return {ip=ip, mac=mac, model=model}
+end
+
+function DigitalClock:_cancelMagicScan()
+    if self.magic_poll then UIManager:unschedule(self.magic_poll); self.magic_poll=nil end
+    if self.magic_udp then pcall(self.magic_udp.close,self.magic_udp); self.magic_udp=nil end
+    if self.magic_status=="Buscando..." then self.magic_status="Busca cancelada · Simulação" end
+end
+
+function DigitalClock:_showMagicResults()
+    local results = self.magic_results or {}
+    local lines = {"Magic Home — descoberta local", "Dispositivos encontrados: "..#results, ""}
+    for i,v in ipairs(results) do
+        lines[#lines+1]=i..". IP: "..v.ip.."\nMAC: "..v.mac.."\nIdentificação: "..v.model.."\n"
+    end
+    if #results==0 then lines[#lines+1]="Nenhuma resposta válida. Confira se o Kindle e as controladoras estão na mesma rede Wi-Fi, com as fitas energizadas. A ausência de resposta não prova incompatibilidade." end
+    lines[#lines+1]="\nSomente identificação. Nenhuma fita foi acionada."
+    local message=table.concat(lines,"\n")
+    local ok,viewer=pcall(require,"ui/widget/textviewer")
+    if ok then
+        local built,widget=pcall(function() return viewer:new{title="Dispositivos encontrados",text=message,width=math.floor(self.dimen.w*0.9),height=math.floor(self.dimen.h*0.9)} end)
+        if built and widget then UIManager:show(widget); return end
+    end
+    UIManager:show(InfoMessage:new{text=message})
+end
+
+function DigitalClock:_startMagicScan()
+    if self.magic_udp then return end
+    -- Do not require internet connectivity; only the local radio is needed.
+    if not self.preview.wifi or self:_wifiState()==false then
+        UIManager:show(InfoMessage:new{text="Conecte o Kindle à mesma rede Wi-Fi das fitas. Não é necessário acesso à internet.",timeout=4});return
+    end
+    local ok,socket=pcall(require,"socket")
+    local udp
+    local created,err=pcall(function()
+        assert(ok and socket and socket.udp,"LuaSocket indisponível")
+        udp=assert(socket.udp())
+        -- Prefer the discovery port; some firmware sends replies to it.
+        if not udp:setsockname("*",48899) then
+            udp:close(); udp=nil; udp=assert(socket.udp()); assert(udp:setsockname("*",0))
+        end
+        assert(udp:settimeout(0))
+        assert(udp:setoption("broadcast",true))
+        assert(udp:sendto("HF-A11ASSISTHREAD","255.255.255.255",48899))
+    end)
+    if not created then
+        if udp then pcall(udp.close,udp) end
+        logger.warn("Kindle Smart Display: Magic Home discovery failed",err)
+        self.magic_status="Falha na busca · Simulação"
+        UIManager:show(InfoMessage:new{text="Não foi possível iniciar a busca local. Verifique o Wi-Fi.",timeout=4});self:_panelRedraw();return
+    end
+    self.magic_udp=udp
+    self.magic_status="Buscando..."
+    self.magic_results={}
+    local seen, ticks = {},0
+    local function poll()
+        if self.magic_udp~=udp then return end
+        if not self.panel_open or self.return_suspended or self:_wifiState()==false or self.page~=2 or self.settings_open then self:_cancelMagicScan();return end
+        ticks=ticks+1
+        for _=1,32 do
+            local payload,ip=udp:receivefrom(512)
+            if not payload then break end
+            local v=parseMagicHomeReply(payload,ip)
+            if v and not seen[v.mac] and #self.magic_results<32 then
+                seen[v.mac]=true;self.magic_results[#self.magic_results+1]=v
+            end
+        end
+        if ticks>=24 then
+            self:_cancelMagicScan()
+            table.sort(self.magic_results,function(a,b)return a.mac<b.mac end)
+            self.magic_status=#self.magic_results.." encontrados · Simulação"
+            self:_resetReturnTimer(); self:_panelRedraw();self:_showMagicResults()
+            return
+        end
+        if ticks%4==0 then udp:sendto("HF-A11ASSISTHREAD","255.255.255.255",48899) end
+        UIManager:scheduleIn(0.35,poll)
+    end
+    self.magic_poll=poll
+    UIManager:scheduleIn(0.35,poll)
+    self:_panelRedraw()
 end
 
 function DigitalClock:_activeAlerts()
@@ -1061,6 +1157,7 @@ function DigitalClock:_resetReturnTimer()
         if self.returnTimer ~= callback then return end
         self.returnTimer = nil
         if not self.panel_open or self.return_suspended or not self.preview.auto then return end
+        self:_cancelMagicScan()
         self.page, self.settings_open = 1, false
         self:_panelRedraw()
     end
@@ -1144,6 +1241,7 @@ function DigitalClock:setupAutoRefreshTime()
     -- Unschedule refresh functions when the clock closes or the device sleeps.
     self.onCloseWidget = function()
         self.panel_open = false
+        self:_cancelMagicScan()
         self:_cancelReturnTimer()
         self:_startAutoSuspend()
         self:_cancelWeather()
@@ -1154,6 +1252,7 @@ function DigitalClock:setupAutoRefreshTime()
     end
     self.onSuspend = function()
         self.return_suspended = true
+        self:_cancelMagicScan()
         self:_cancelReturnTimer()
         self:_cancelWeather()
         self:_cancelAlerts()
@@ -1322,7 +1421,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
             local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
         end
-        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.1.1",860,707,136,40,20,false,"right")
+        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.0",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
@@ -1359,7 +1458,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
             local yy=120+(i-1)*132;local on=self.scene==i
             frame(687,yy,312,115,17,on);icon(({"lotus","book","film","moon"})[i],710,yy+28,59,on);rect(787,yy+24,2,66,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,807,yy+30,176,55,29,true,"left",on)
         end
-        rect(24,669,976,2);text("Iluminação — simulação local",24,678,976,32,19,false)
+        rect(24,669,976,2);frame(24,675,410,35,8);text("Buscar dispositivos Magic Home",24,675,410,35,21,true);text(self.magic_status or "Controles simulados",446,675,550,35,20,false,"right")
     else
         header(true)
         local f=self.forecast or {hourly={},daily={}};local c=f.current or {}
@@ -1411,6 +1510,7 @@ function DigitalClock:onPanelSwipe(_,ges)
     elseif dir=="north" then self.settings_open=false
     elseif not self.settings_open and dir=="west" then self.page=self.page%4+1
     elseif not self.settings_open and dir=="east" then self.page=(self.page+2)%4+1 end
+    if self.settings_open or self.page~=2 then self:_cancelMagicScan() end
     self:_resetReturnTimer()
     self:_panelRedraw();return true
 end
@@ -1496,6 +1596,9 @@ function DigitalClock:onPanelTap(_,ges)
         self:_showAlertDetails()
     elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
     elseif self.page==2 then
+        if inside(24,675,410,35) then
+            self:_startMagicScan(); self:_resetReturnTimer(); return true
+        end
         for i,l in ipairs(self.lights) do
             local yy=140+(i-1)*169
             if inside(315,yy+35,58,70) then l.on=not l.on;if l.on and l.level==0 then l.level=10 end;self.scene=0
@@ -1507,6 +1610,7 @@ function DigitalClock:onPanelTap(_,ges)
             for j,l in ipairs(self.lights) do l.level=levels[j];l.on=l.level>0 end
         end end
     end
+    if self.settings_open or self.page~=2 then self:_cancelMagicScan() end
     self:_resetReturnTimer()
     if self:_updateNightTheme() then
         UIManager:setDirty(self,"full",self.dimen)
