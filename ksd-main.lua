@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.2.4 experimental (energia individual; base funcional V1.2.3).
+-- Kindle Smart Display — V1.2.5 experimental (intensidade RGB; base funcional V1.2.4).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -1053,7 +1053,7 @@ function DigitalClock:_loadMagicRegistry()
 end
 function DigitalClock:_invalidateMagicStates()
     for i,l in ipairs(self.lights or {}) do
-        l.on=nil;l.level=nil;l.checked=nil
+        l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil
         l.status=self.magic_registry and self.magic_registry[tostring(i)] and "A consultar" or "Toque para cadastrar"
     end
 end
@@ -1067,9 +1067,9 @@ function DigitalClock:_magicOnline()
     return self.preview and self.preview.wifi and self:_wifiState()~=false
 end
 function DigitalClock:_applyMagicReading(i,state,err)
-    local l=self.lights[i];l.on=nil;l.level=nil;l.checked=nil
+    local l=self.lights[i];l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil
     if state and state.model==0x33 then
-        l.on=state.on;l.checked=os.date("%H:%M")
+        l.on=state.on;l.checked=os.date("%H:%M");l.magic_state=state
         -- Relative RGB channel amplitude only, not an independent brightness readback.
         if state.on and state.mode==0x61 then l.level=math.floor(math.max(state.r,state.g,state.b)*100/255+0.5) end
         if not state.on then l.level=0 end
@@ -1105,7 +1105,7 @@ function DigitalClock:_startMagicRefresh()
         repeat index=index+1 until index>3 or self.magic_registry[tostring(index)]
         if index>3 then
             self.magic_refresh=nil
-            self.magic_status=good.."/"..total.." OK · energia ativa"
+            self.magic_status=good.."/"..total.." OK · controle ativo"
             self:_panelRedraw();return
         end
         local state,err=queryMagicState(self.magic_registry[tostring(index)].ip)
@@ -1293,6 +1293,101 @@ function DigitalClock:_toggleMagicPower(i)
     else
         self.magic_status="Confira o estado real"
         notice("Comando sem confirmação de sucesso. Estado lido novamente; não houve reenvio.")
+    end
+    self:_resetReturnTimer();self:_panelRedraw()
+end
+
+-- Static RGB only (model 0x33, LEDENET 8-byte protocol). Never turn on via brightness.
+local function sameMagicRGB(a,b)
+    return a and b and a.model==b.model and a.on==b.on and a.mode==b.mode
+        and a.r==b.r and a.g==b.g and a.b==b.b
+end
+local function magicBrightnessTarget(state,delta)
+    if not state or state.model~=0x33 or not state.on or state.mode~=0x61 then
+        return nil,"Ligue a fita e selecione uma cor fixa no Magic Home."
+    end
+    if delta~=10 and delta~=-10 then return nil,"Passo inválido" end
+    local peak=math.max(state.r,state.g,state.b)
+    if peak==0 then return nil,"Escolha uma cor não preta no Magic Home." end
+    local pct=math.floor(peak*100/255+0.5)
+    if (delta<0 and pct<=10) or (delta>0 and pct>=100) then return nil,"Limite de intensidade atingido." end
+    local target=math.max(10,math.min(100,pct+delta))
+    local newpeak=math.floor(target*255/100+0.5)
+    local function scale(v) return math.floor(v*newpeak/peak+0.5) end
+    return {r=scale(state.r),g=scale(state.g),b=scale(state.b),pct=target}
+end
+local function magicBrightnessPacket(rgb)
+    -- Model 0x33 is RGB only; full color write mask 0x00, unused white = 0.
+    local packet=string.char(0x31,rgb.r,rgb.g,rgb.b,0x00,0x00,0x0F)
+    local sum=0;for j=1,#packet do sum=(sum+packet:byte(j))%256 end
+    return packet..string.char(sum)
+end
+local function sendMagicBrightness(entry,rgb)
+    local ip=entry and privateMagicIP(entry.ip)
+    if not ip then return nil,"IP inválido" end
+    local tcp
+    local ok,result=pcall(function()
+        local socket=require("socket")
+        tcp=assert(socket.tcp())
+        local deadline=socket.gettime()+1.5
+        local function timeout()
+            local remaining=deadline-socket.gettime()
+            assert(remaining>0,"Tempo limite atingido")
+            assert(tcp:settimeout(remaining,"t"));assert(tcp:settimeout(remaining,"b"))
+        end
+        timeout();assert(tcp:connect(ip,5577))
+        local identity,why=magicPowerIdentity(entry);assert(identity,why)
+        local packet=magicBrightnessPacket(rgb)
+        timeout();assert(tcp:send(packet)==#packet,"Envio não confirmado")
+        return true
+    end)
+    if tcp then pcall(tcp.close,tcp) end
+    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
+    return result
+end
+local function magicBrightnessMatches(state,target)
+    return state and state.model==0x33 and state.on and state.mode==0x61
+        and math.abs(state.r-target.r)<=1 and math.abs(state.g-target.g)<=1 and math.abs(state.b-target.b)<=1
+end
+function DigitalClock:_adjustMagicBrightness(i,delta)
+    self:_resetReturnTimer()
+    local function notice(msg) UIManager:show(InfoMessage:new{text=msg,timeout=5}) end
+    if not self:_magicVisible() or not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
+    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then notice("Conclua a consulta ou cadastro primeiro.");return end
+    local entry=self.magic_registry[tostring(i)]
+    local l=self.lights[i]
+    if not entry or not l then notice("Cadastre esta fita primeiro.");return end
+    if not magicMAC(entry.mac) then notice("MAC ausente. Use Cadastrar fitas para confirmar a associação.");return end
+    if not l.magic_state then notice("Atualize o estado antes de ajustar.");return end
+    local state,err=queryMagicState(entry.ip,1.5)
+    local identity,why=magicPowerIdentity(entry)
+    if not state or state.model~=0x33 or not identity then
+        self:_applyMagicReading(i,nil,why or err);self.magic_status="Comando bloqueado";self:_panelRedraw()
+        notice(why or err or "Modelo não confirmado");return
+    end
+    if not sameMagicRGB(state,l.magic_state) then
+        self:_applyMagicReading(i,state);self.magic_status="Estado atualizado";self:_panelRedraw()
+        notice("O estado mudou. Toque novamente para ajustar.");return
+    end
+    local target,reason=magicBrightnessTarget(state,delta)
+    if not target then notice(reason);return end
+    local sent,senderr=sendMagicBrightness(entry,target)
+    -- Read back even after failed send; never resend automatically.
+    local socket=require("socket");socket.sleep(0.25)
+    local after,readerr=queryMagicState(entry.ip,1.5)
+    if sent and not magicBrightnessMatches(after,target) then
+        socket.sleep(0.25);after,readerr=queryMagicState(entry.ip,1.5)
+    end
+    local verified,verr=magicPowerIdentity(entry)
+    if not verified or not after or after.model~=0x33 then
+        self:_applyMagicReading(i,nil,verr or readerr or senderr);self.magic_status="Estado não confirmado";self:_panelRedraw()
+        notice("Estado não confirmado. Atualize antes de tentar novamente.");return
+    end
+    self:_applyMagicReading(i,after);self.scene=0
+    if sent and magicBrightnessMatches(after,target) then
+        self.magic_status=l.name.." · intensidade OK"
+    else
+        self.magic_status="Confira o estado real";notice("A intensidade solicitada não foi confirmada. Não houve reenvio.")
     end
     self:_resetReturnTimer();self:_panelRedraw()
 end
@@ -1920,7 +2015,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
             local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
         end
-        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.4",860,707,136,40,20,false,"right")
+        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.2.5",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
@@ -1957,7 +2052,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
             local yy=120+(i-1)*132;local on=self.scene==i
             frame(687,yy,312,115,17,on);icon(({"lotus","book","film","moon"})[i],710,yy+28,59,on);rect(787,yy+24,2,66,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,807,yy+30,176,55,29,true,"left",on)
         end
-        rect(24,669,976,2);frame(24,675,150,35,8);text("Atualizar",24,675,150,35,19,true);frame(182,675,203,35,8);text(self.magic_tcp_poll and "Cancelar busca" or "Cadastrar fitas",182,675,203,35,19,true);frame(393,675,155,35,8);text("Consultar IP",393,675,155,35,19,true);text(self.magic_status or "Controle de energia",556,675,440,35,18,false,"right")
+        rect(24,669,976,2);frame(24,675,150,35,8);text("Atualizar",24,675,150,35,19,true);frame(182,675,203,35,8);text(self.magic_tcp_poll and "Cancelar busca" or "Cadastrar fitas",182,675,203,35,19,true);frame(393,675,155,35,8);text("Consultar IP",393,675,155,35,19,true);text(self.magic_status or "Controle de iluminação",556,675,440,35,18,false,"right")
     else
         header(true)
         local f=self.forecast or {hourly={},daily={}};local c=f.current or {}
@@ -2109,9 +2204,8 @@ function DigitalClock:onPanelTap(_,ges)
             local yy=140+(i-1)*169
             if inside(25,yy,285,140) then self:_showMagicRegistryDialog(i);return true end
             if inside(315,yy+35,58,70) then self:_toggleMagicPower(i);return true end
-            if inside(391,yy+45,49,50) or inside(551,yy+45,65,50) then
-                self:_resetReturnTimer();UIManager:show(InfoMessage:new{text="Intensidade ainda bloqueada nesta versão.",timeout=3});return true
-            end
+            if inside(391,yy+45,49,50) then self:_adjustMagicBrightness(i,-10);return true end
+            if inside(551,yy+45,65,50) then self:_adjustMagicBrightness(i,10);return true end
         end
         for i=1,4 do if inside(687,120+(i-1)*132,312,115) then
             self:_resetReturnTimer();UIManager:show(InfoMessage:new{text="Cenas ainda bloqueadas nesta versão.",timeout=3});return true
