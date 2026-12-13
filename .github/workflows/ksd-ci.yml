@@ -179,3 +179,147 @@ jobs:
               timeout=30
           )
           PY
+
+
+
+  seguranca-ota:
+    name: Validar seguranca OTA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Obter arquivos do repositorio
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Executar testes de seguranca
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          public = Path("ksd_public.pem").resolve()
+          expected = "536aa1a565affa090a0df1483f1051363bf9c3dcbdecbac517f82bb1dc29eaa9"
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit("ERRO: " + message)
+
+          der = subprocess.check_output([
+              "openssl", "pkey", "-pubin",
+              "-in", str(public), "-outform", "DER"
+          ])
+
+          require(
+              hashlib.sha256(der).hexdigest() == expected,
+              "Chave publica diferente da referencia"
+          )
+
+          print("OK - Identidade da chave publica")
+
+          packages = {
+              "ksd-manifest": "ksd-main.lua",
+              "ota-4b-manifest": "ota-4b-payload.txt",
+              "ota-4d-manifest": "ota-4d-main.lua",
+          }
+
+          total = 0
+
+          with tempfile.TemporaryDirectory() as directory:
+              tmp = Path(directory)
+              key = tmp / "test-private.pem"
+              message = tmp / "message.txt"
+              signature = tmp / "signature.sig"
+              foreign = tmp / "foreign.sig"
+
+              subprocess.run([
+                  "openssl", "genpkey",
+                  "-algorithm", "RSA",
+                  "-pkeyopt", "rsa_keygen_bits:3072",
+                  "-out", str(key)
+              ], check=True, capture_output=True)
+
+              def verify(data, sig):
+                  message.write_bytes(data)
+                  signature.write_bytes(sig)
+
+                  result = subprocess.run([
+                      "openssl", "dgst", "-sha256",
+                      "-verify", str(public),
+                      "-signature", str(signature),
+                      str(message)
+                  ], capture_output=True)
+
+                  require(
+                      result.returncode in (0, 1),
+                      "Erro inesperado no OpenSSL"
+                  )
+                  return result.returncode == 0
+
+              for name, payload in packages.items():
+                  original = Path(name + ".txt").read_bytes()
+                  sig = Path(name + ".sig").read_bytes()
+                  content = Path(payload).read_bytes()
+
+                  metadata = dict(
+                      line.split("=", 1)
+                      for line in original.decode().splitlines()[1:]
+                  )
+
+                  def valid_payload(data):
+                      return (
+                          metadata["payload"] == payload
+                          and len(data) == int(metadata["size"])
+                          and hashlib.sha256(data).hexdigest()
+                          == metadata["sha256"]
+                      )
+
+                  require(valid_payload(content),
+                          name + ": pacote original invalido")
+
+                  require(verify(original, sig),
+                          name + ": assinatura original invalida")
+                  total += 1
+
+                  require(not verify(original + b"X", sig),
+                          name + ": manifesto adulterado aceito")
+                  total += 1
+
+                  altered = bytes([sig[0] ^ 1]) + sig[1:]
+                  require(not verify(original, altered),
+                          name + ": assinatura adulterada aceita")
+                  total += 1
+
+                  message.write_bytes(original)
+
+                  subprocess.run([
+                      "openssl", "dgst", "-sha256",
+                      "-sign", str(key),
+                      "-out", str(foreign),
+                      str(message)
+                  ], check=True, capture_output=True)
+
+                  require(not verify(original, foreign.read_bytes()),
+                          name + ": chave desconhecida aceita")
+                  total += 1
+
+                  changed = bytes([content[0] ^ 1]) + content[1:]
+                  require(not valid_payload(changed),
+                          name + ": hash adulterado aceito")
+                  total += 1
+
+                  require(not valid_payload(content + b"X"),
+                          name + ": tamanho incorreto aceito")
+                  total += 1
+
+                  print("OK - " + name + ": 6/6")
+
+          require(total == 18, "Quantidade incorreta de testes")
+          print("SUCESSO: 18 de 18 testes de seguranca aprovados.")
+          PY
