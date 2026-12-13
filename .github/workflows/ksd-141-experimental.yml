@@ -64,3 +64,19 @@ jobs:
           git diff --exit-code FETCH_HEAD HEAD -- ksd-main.lua ksd-manifest.txt ksd-manifest.sig ksd_public.pem tests/ .github/workflows/ksd-ci.yml .github/workflows/ksd-publication-test.yml .github/workflows/ksd-signing-test.yml
           printf '%s  %s\n' '6f95bb47ba2873f3b3d2cda3e0027b3933c1c5de991c2669aa8dfe98d5d6c625' ksd-main.lua | sha256sum -c -
           openssl dgst -sha256 -verify ksd_public.pem -signature ksd-manifest.sig ksd-manifest.txt
+  windows_readonly:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Obter commit exato
+        shell: pwsh
+        run: |
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $env:GITHUB_SHA) { exit 1 }
+      - name: Auditoria somente leitura em Windows PowerShell
+        shell: powershell
+        run: |
+          & ./experiments/141/offline_route/windows/test_audit.ps1
