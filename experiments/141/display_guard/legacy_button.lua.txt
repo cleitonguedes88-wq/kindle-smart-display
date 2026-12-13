@@ -1,0 +1,9 @@
+            local ok, service=pcall(dofile,"/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/service.lua")
+            if not ok or type(service)~="table" or type(service.check)~="function" then
+                UIManager:show(InfoMessage:new{text="Atualizador indisponível. Confira o plugin OTA no KOReader."})
+                return true
+            end
+            -- Close the display to cancel its timers and allow independent recovery.
+            self:onTapClose()
+            UIManager:scheduleIn(1,function() service.check() end)
+            return true

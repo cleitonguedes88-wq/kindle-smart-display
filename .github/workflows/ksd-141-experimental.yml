@@ -36,6 +36,8 @@ jobs:
           RUNTIME_TEST="$(mktemp -d /tmp/ksd-runtime.XXXXXXXX)"
           trap 'rm -rf -- "$PORT_TEST" "$RUNTIME_TEST"' EXIT
           luajit experiments/141/test_runtime_integration.lua "$RUNTIME_TEST"
+          python3 experiments/141/display_guard/build_preview.py ksd-main.lua "$RUNTIME_TEST/display-preview.lua"
+          luajit experiments/141/display_guard/test_button.lua "$RUNTIME_TEST/display-preview.lua"
       - name: Preservar arquivos de producao
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 85ef7d92cb531ea60233316822a9b13d802c73b2
