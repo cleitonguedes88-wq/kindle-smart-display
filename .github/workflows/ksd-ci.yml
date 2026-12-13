@@ -1,0 +1,58 @@
+
+name: KSD - Testes automatizados
+
+on:
+  push:
+    branches:
+      - develop
+
+permissions: {}
+
+jobs:
+  integridade-ota:
+    name: Validar integridade OTA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Obter arquivos do repositorio
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Verificar tamanho e SHA-256
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          packages = {
+              "ksd-manifest.txt": "ksd-main.lua",
+              "ota-4b-manifest.txt": "ota-4b-payload.txt",
+              "ota-4d-manifest.txt": "ota-4d-main.lua",
+          }
+
+          for manifest, payload in packages.items():
+              lines = Path(manifest).read_text().splitlines()
+              data = dict(line.split("=", 1) for line in lines[1:])
+
+              if data["payload"] != payload:
+                  raise SystemExit(f"ERRO: payload inesperado em {manifest}")
+
+              content = Path(payload).read_bytes()
+
+              if len(content) != int(data["size"]):
+                  raise SystemExit(f"ERRO: tamanho incorreto em {payload}")
+
+              actual = hashlib.sha256(content).hexdigest()
+
+              if actual != data["sha256"]:
+                  raise SystemExit(f"ERRO: SHA-256 incorreto em {payload}")
+
+              print(f"OK - {payload}: tamanho e SHA-256 validos")
+
+          print("SUCESSO: 3 de 3 pacotes aprovados.")
+          PY
