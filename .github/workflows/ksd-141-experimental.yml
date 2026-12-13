@@ -51,6 +51,7 @@ jobs:
           (trap 'rm -rf -- "$INTEGRATED_TEST"' EXIT; luajit experiments/141/test_integrated_adapter.lua "$INTEGRATED_TEST")
           luajit experiments/141/probe/test_probe.lua
           python3 -m py_compile experiments/141/probe/build_probe.py experiments/141/native_service/build_native.py
+          python3 experiments/141/bundle/test_bundle.py
       - name: Preservar arquivos de producao
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 85ef7d92cb531ea60233316822a9b13d802c73b2
