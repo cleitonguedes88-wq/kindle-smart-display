@@ -56,3 +56,19 @@ Antes de publicar: conferir manifesto e assinatura do pacote exato, validade, se
 ## Critério de encerramento
 
 A revisão de documentação não substitui auditoria de segurança nem validação física. Mudanças nesta branch documental não integram o PR #2. Qualquer merge exige autorização específica posterior.
+
+## Revisão de lacunas — 13/12/2026
+
+A revisão dos três workflows no commit 609cdb0 e das regras ativas não identificou comandos de publicação nem permissões de escrita concedidas aos jobs. A referência estável permanece intacta. Os checks de push e pull_request (runs 49118934426 e 49118938154) têm conclusão success e o check obrigatório corresponde à integração 15368. A consulta ao SHA de merge provisório retornou zero check-runs; isso não demonstra falha dos testes no head, mas a elegibilidade final do merge deve ser conferida na interface do PR após qualquer mudança.
+
+Pendências e critérios de aceitação:
+
+1. **Atualizador e recuperação física:** o código do carregador/atualizador instalado não foi localizado nas branches consultadas. Os registros anteriores descrevem testes de autenticação, backup, recuperação e rejeição de repetição, mas não comprovam a proteção definitiva contra downgrade ou a recuperação em todos os pontos de interrupção. Identificar a versão efetivamente instalada, preservar backup e avaliar instalação atômica, estado persistente, perda de energia e recuperação em ambiente seguro antes de declarar conclusão.
+2. **Manifesto:** o CI atual verifica integridade e assinatura, mas usa conversão direta em dicionário sem rejeitar campos duplicados e não exige validade temporal, formato, projeto, canal, sequência monotônica e compatibilidade de base para o pacote stable. A simulação verifica parte desses itens, porém não valida a política de sequência nem base_sha256. Definir esquema e política compatíveis com o atualizador real; testar entradas inválidas e limites, distinguindo pacotes históricos de teste do canal stable.
+3. **Cobertura de simulação:** o gatilho atual observa apenas alterações em ksd-publication-test.yml na develop. Alterações em payload, manifesto, assinatura, chave pública ou validador não disparam por si mesmas uma nova simulação. Propor ampliação dos gatilhos e garantir evidência de autorização para o SHA candidato, sem publicar.
+4. **Raiz de confiança e revisão:** a referência do fingerprint está no próprio workflow candidato, que pode ser alterado junto com a chave. Conferir fingerprint por fonte independente, revisar mudanças de workflows e considerar proteção independente quando houver revisor confiável. O check obrigatório não é uma auditoria independente e a regra permite zero aprovações humanas.
+5. **Validade:** o manifesto stable da referência vence em 11/01/2027 às 21h em Brasília. Não confundir versão do pacote remoto (1.3.0, sequência 12) com a versão efetivamente instalada; esta precisa ser verificada localmente. Renovação de manifesto requer assinatura local e aprovação explícita.
+6. **Permissões administrativas:** os detalhes dos environments e permissões globais de Actions não puderam ser consultados por esta integração. O comportamento de rejeição/autorização observado confirma a barreira na execução testada, mas não verifica todas as configurações administrativas.
+7. **Limites dos testes:** os testes funcionais extraem funções Lua isoladas; não executam o KOReader completo. Testes de falha criptográfica em computador não comprovam comportamento do atualizador no Kindle.
+
+Nenhuma alteração de código, workflow, manifesto, chave ou regra de proteção foi feita nesta revisão. O PR #2 deve permanecer em rascunho enquanto as pendências relevantes à integração forem avaliadas. Qualquer alteração futura dos workflows deve ser desenvolvida e testada fora de main, sem alterar a versão estável.
