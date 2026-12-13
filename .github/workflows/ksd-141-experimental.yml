@@ -1,0 +1,32 @@
+name: KSD - V1.4.1 OTA experimental (sem publicacao)
+on:
+  push:
+    branches: [feature/ksd-v1.4.1-ota]
+permissions: {}
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Obter commit exato
+        run: |
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Modelos e testes de regressao
+        run: |
+          python3 -m unittest discover -s tests -p 'test_ota_*.py' -v
+          python3 -m unittest discover -s experiments/5b -p 'test_*.py' -v
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends luajit
+          luajit experiments/5b/test_transaction_core.lua
+          luajit experiments/5b/test_local_floor.lua
+          python3 experiments/5b/run_host_lock_checks.py
+          luajit experiments/141/test_transition_contract.lua
+      - name: Preservar arquivos de producao
+        run: |
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 85ef7d92cb531ea60233316822a9b13d802c73b2
+          git diff --exit-code FETCH_HEAD HEAD -- ksd-main.lua ksd-manifest.txt ksd-manifest.sig ksd_public.pem tests/ .github/workflows/ksd-ci.yml .github/workflows/ksd-publication-test.yml .github/workflows/ksd-signing-test.yml
+          printf '%s  %s\n' '6f95bb47ba2873f3b3d2cda3e0027b3933c1c5de991c2669aa8dfe98d5d6c625' ksd-main.lua | sha256sum -c -
+          openssl dgst -sha256 -verify ksd_public.pem -signature ksd-manifest.sig ksd-manifest.txt
