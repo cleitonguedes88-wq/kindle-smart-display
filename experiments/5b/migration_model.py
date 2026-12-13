@@ -8,7 +8,7 @@ Legacy files remain intact; never fall back to V1 after V2 activation.
 from dataclasses import dataclass, replace
 import re
 
-from recovery_model import Disk, State, ready, valid_sequence
+from recovery_model import Disk, State, ready, valid_sequence, valid_state, install, recover
 
 BASE_HASH = "ec054a70f26dac9fb1e6ef7e86607c5de4f612f85dc69cd0ebf6701f80cb5287"
 MARKER = "KSD-OTA-ACTIVATED-V1\n"
@@ -94,10 +94,44 @@ def open_v2(d, *, exclusive_updater=False, trusted_min_sequence=None):
             or d.v2_state.highest < trusted_min_sequence
             or d.base_hash != BASE_HASH):
         raise ValueError("V2 unavailable; stop without resetting sequence")
-    from recovery_model import valid_state
-    # The generic recovery model uses a symbolic factory identity; this
-    # bridge checks the real base hash before mapping it to that identity.
     disk = Disk(d.v2_state, True, d.target_hash, d.slots, d.base_hash)
     if not valid_state(disk):
         raise ValueError("invalid V2 state")
+    identities = (disk.target, disk.state.active, disk.state.backup)
+    optional = (*disk.slots, disk.state.pending)
+    if not all(is_hash(v) for v in identities) or not all(
+            v is None or is_hash(v) for v in optional):
+        raise ValueError("invalid V2 hash")
     return disk
+
+
+def is_hash(value):
+    return type(value) is str and re.fullmatch(HASH, value) is not None
+
+
+def save_checkpoint(d, checkpoint):
+    # Keep legacy metadata unchanged and V2 committed.
+    return replace(d, v2_state=checkpoint.state, slots=checkpoint.slots,
+                   target_hash=checkpoint.target)
+
+
+def install_v2(d, *, seq, payload, base, verified=False,
+               exclusive_updater=False, trusted_min_sequence=None):
+    disk = open_v2(d, exclusive_updater=exclusive_updater,
+                   trusted_min_sequence=trusted_min_sequence)
+    if not is_hash(payload) or not is_hash(base):
+        raise ValueError("invalid candidate hash")
+    for checkpoint in install(disk, seq=seq, payload=payload, base=base,
+                              verified=verified):
+        yield save_checkpoint(d, checkpoint)
+
+
+def recover_v2(d, *, use_base=False, exclusive_updater=False,
+               trusted_min_sequence=None):
+    disk = open_v2(d, exclusive_updater=exclusive_updater,
+                   trusted_min_sequence=trusted_min_sequence)
+    # The trusted base is pinned in this bridge; never trust an arbitrary
+    # caller-supplied expected hash or a value copied from the state.
+    for checkpoint in recover(disk, use_base=use_base,
+                              expected_base=BASE_HASH):
+        yield save_checkpoint(d, checkpoint)

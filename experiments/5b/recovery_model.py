@@ -113,12 +113,12 @@ def install(d, *, seq, payload, base, verified=False):
     yield replace(d, state=replace(d.state, active=payload, pending=None))
 
 
-def recover(d, *, use_base=False):
+def recover(d, *, use_base=False, expected_base="factory"):
     if not d.marker or not valid_state(d):
         raise ValueError("state unknown: do not reset sequence")
     s = d.state
     if use_base:
-        if d.base != "factory":
+        if not identity(expected_base) or d.base != expected_base:
             raise ValueError("base mismatch")
         selected = d.base
         # Rebuild a valid reference only if necessary; stage in inactive slot.

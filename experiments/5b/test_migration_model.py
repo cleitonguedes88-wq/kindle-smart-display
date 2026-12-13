@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import replace
 
-from migration_model import BASE_HASH, MigrationDisk, migrate, open_v2, legacy_snapshot
+from migration_model import BASE_HASH, MigrationDisk, migrate, open_v2, legacy_snapshot, install_v2, recover_v2
 from recovery_model import ready, install, backup_ok
 
 ACTIVE = "a" * 64
@@ -110,6 +110,79 @@ class MigrationTests(unittest.TestCase):
         self.assertFalse(ready(disk))
         self.assertTrue(backup_ok(disk))
         self.assertEqual(disk.state.highest, 13)
+
+    def test_integrated_install_and_recovery_at_every_checkpoint(self):
+        d = steps(initial())[-1]
+        install_steps = [d, *install_v2(d, seq=13, payload=NEXT,
+                                        base=ACTIVE, verified=True,
+                                        exclusive_updater=True,
+                                        trusted_min_sequence=12)]
+        for i, stage in enumerate(install_steps):
+            floor = stage.v2_state.highest
+            for use_base in (False, True):
+                def recover_steps(x):
+                    return list(recover_v2(x, use_base=use_base,
+                                           exclusive_updater=True,
+                                           trusted_min_sequence=floor))
+                for j, partial in enumerate([stage, *recover_steps(stage)]):
+                    with self.subTest(install=i, base=use_base, recovery=j):
+                        restored = recover_steps(partial)[-1]
+                        self.assertTrue(ready(open_disk(restored, floor)))
+                        self.assertEqual(restored.v2_state.highest, floor)
+                        self.assertEqual(restored.target_hash,
+                                         BASE_HASH if use_base else stage.v2_state.backup)
+                        self.assertEqual(restored.legacy_state, d.legacy_state)
+                        self.assertEqual(restored.legacy_backup_hash, BACKUP)
+                        self.assertEqual(restored.phase, "committed")
+
+    def test_integrated_base_repair_with_damaged_backup(self):
+        d = steps(initial())[-1]
+        d = replace(d, slots=(NEXT, None))
+        def restore(x):
+            return list(recover_v2(x, use_base=True, exclusive_updater=True,
+                                   trusted_min_sequence=12))
+        with self.assertRaises(ValueError):
+            list(recover_v2(d, exclusive_updater=True, trusted_min_sequence=12))
+        for partial in [d, *restore(d)]:
+            restored = restore(partial)[-1]
+            self.assertTrue(ready(open_disk(restored)))
+            self.assertEqual(restored.target_hash, BASE_HASH)
+            self.assertEqual(restored.v2_state.highest, 12)
+        with self.assertRaises(ValueError):
+            restore(replace(d, base_hash=NEXT))
+
+    def test_integrated_rejects_replay_after_base_recovery(self):
+        d = steps(initial())[-1]
+        updated = list(install_v2(d, seq=13, payload=NEXT, base=ACTIVE,
+                                  verified=True, exclusive_updater=True,
+                                  trusted_min_sequence=12))[-1]
+        restored = list(recover_v2(updated, use_base=True, exclusive_updater=True,
+                                   trusted_min_sequence=13))[-1]
+        for seq in (12, 13):
+            with self.assertRaises(ValueError):
+                list(install_v2(restored, seq=seq, payload=NEXT, base=BASE_HASH,
+                                verified=True, exclusive_updater=True,
+                                trusted_min_sequence=13))
+        next_state = list(install_v2(restored, seq=14, payload=NEXT, base=BASE_HASH,
+                                     verified=True, exclusive_updater=True,
+                                     trusted_min_sequence=13))[-1]
+        self.assertTrue(ready(open_disk(next_state, 14)))
+
+    def test_v2_requires_strict_hashes_and_trust(self):
+        d = steps(initial())[-1]
+        for broken in (replace(d, target_hash="bad"), replace(d, slots=(BACKUP, "bad")),
+                       replace(d, v2_state=replace(d.v2_state, active="A"*64)),
+                       replace(d, v2_state=replace(d.v2_state, pending="bad"))):
+            with self.assertRaises(ValueError):
+                open_disk(broken)
+        with self.assertRaises(ValueError):
+            list(install_v2(d, seq=13, payload="bad", base=ACTIVE,
+                            verified=True, exclusive_updater=True,
+                            trusted_min_sequence=12))
+        for opts in ({}, {"exclusive_updater": True}, {"exclusive_updater": True,
+                                                       "trusted_min_sequence": 13}):
+            with self.assertRaises(ValueError):
+                list(recover_v2(d, use_base=True, **opts))
 
 
 if __name__ == "__main__":
