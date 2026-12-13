@@ -31,6 +31,7 @@ local function ksd141PreviewAction(UIManager,InfoMessage,settings)
         reboot_required="Preparacao registrada. Reinicie completamente o Kindle, nao apenas o KOReader.",
         migration_blocked="Preparacao e reinicio verificados. Substituicao bloqueada: exclusividade do legado ainda nao autorizada.",
         expired="Manifesto expirado. Nenhuma instalacao permitida.",
+        interrupted_write="Operacao anterior interrompida. Arquivos temporarios preservados. Nao apague nem tente instalar; solicite revisao.",
         completion_review="Novo servico encontrado. Reativacao depende de auditoria; nao inicie consultas.",
     }
     if stage~="prepare_required" then

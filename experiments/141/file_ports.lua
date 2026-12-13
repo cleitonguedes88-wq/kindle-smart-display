@@ -63,6 +63,18 @@ function M.new(root,stateDir,ioOps,held)
         assert(type(b)=="string" and #b>0 and #b<=e[2],"invalid read")
         return b
     end
+    -- Fixed inventory only; do not read or remove temporary bytes.
+    function p.temporaryStatus()
+        local entries={}
+        for _,name in ipairs({"intent","previous","service"}) do
+            local path=entry(name)[1]
+            for _,suffix in ipairs({".ksd-tmp",".ksd-141-tmp"}) do
+                local present=safe(path..suffix)
+                if present=="file" then entries[#entries+1]={name=name,suffix=suffix} end
+            end
+        end
+        return entries
+    end
     function p.readState()
         assert(p.read("marker")=="KSD-OTA-ACTIVATED-V1\n","invalid activation")
         return ioOps.decodeState(p.read("state"))

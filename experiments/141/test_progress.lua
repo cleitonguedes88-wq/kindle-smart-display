@@ -47,6 +47,10 @@ local function completed()
 end
 local p,d=fixture()
 assert(M.progress(p,"new-service").stage=="prepare_required" and #d.writes==0)
+p.temporaryStatus=function()return {{name="intent",suffix=".ksd-141-tmp"}}end
+local r=M.progress(p,"new-service")
+assert(r.stage=="interrupted_write" and r.writeAuthorized==false and #r.residual==1 and #d.writes==0)
+p.temporaryStatus=function()return {}end
 d.cache={};assert(M.progress(p,"new-service").stage=="disable_legacy")
 assert(not pcall(M.prepare,p,"new-service",true) and #d.writes==0)
 d.cache=nil;d.time="expired";assert(M.progress(p,"new-service").stage=="expired")

@@ -20,7 +20,7 @@ local function fixture()
     local settings={}
     return function()action(ui,info,settings)end,d
 end
-for _,stage in ipairs({"disable_legacy","reboot_required","migration_blocked","expired","completion_review","unknown"})do
+for _,stage in ipairs({"disable_legacy","reboot_required","migration_blocked","expired","completion_review","interrupted_write","unknown"})do
     local run,d=fixture();d.stage=stage;run()
     assert(#d.shown==1 and d.shown[1].ok_callback==nil and d.prepared==0)
 end

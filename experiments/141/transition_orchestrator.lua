@@ -91,8 +91,14 @@ function M.progress(p,bytes)
                 return again
             end})
     end
+    -- A residue means the last write may have been interrupted. No automatic
+    -- deletion or promotion, even if the authoritative snapshot is valid.
+    local residual=p.temporaryStatus and p.temporaryStatus() or {}
+    assert(type(residual)=="table","temporary inventory unavailable")
     local stage
-    if p.hash(current)==NEW then
+    if #residual>0 then
+        return {stage="interrupted_write",writeAuthorized=false,residual=residual}
+    elseif p.hash(current)==NEW then
         assert(intent and rebooted,"replacement lacks reboot evidence")
         stage="completion_review"
     elseif status=="expired" then stage="expired"
