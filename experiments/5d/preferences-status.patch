@@ -1,0 +1,34 @@
+--- a/ksd-main.lua
++++ b/ksd-main.lua
+@@ -504,2 +504,3 @@
+-    self.preview = defaultPreferences()
+-    self.persistence = nil
++    self.preview = defaultPreferences()
++    self.preferences_unsaved = false
++    self.persistence = nil
+@@ -553,1 +554,4 @@
+-    if self:_savePanelSettings("preferences",snapshot) then return true end
++    if self:_savePanelSettings("preferences",snapshot) then
++        self.preferences_unsaved=false;return true
++    end
++    self.preferences_unsaved=true
+@@ -560,1 +564,7 @@
+--- The panel uses percentages; KOReader uses the device's native light steps.
++function DigitalClock:_preferencesStatus()
++    if not self.persistence then return "Configurações indisponíveis" end
++    if self.preferences_unsaved then return "Não salvo · Toque para tentar" end
++    return "Preferências salvas automaticamente"
++end
++
++-- The panel uses percentages; KOReader uses the device's native light steps.
+@@ -2217,1 +2227,1 @@
+-        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.3.0",860,707,136,40,20,false,"right")
++        rect(28,699,968,2);text(self:_preferencesStatus(),28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.3.0",860,707,136,40,20,false,"right")
+@@ -2322,2 +2332,5 @@
+-    if self.settings_open then
+-        if inside(585,704,265,50) then
++    if self.settings_open then
++        if self.preferences_unsaved and self.persistence and inside(28,707,400,40) then
++            self:_savePreferences();self:_resetReturnTimer();self:_panelRedraw();return true
++        end
++        if inside(585,704,265,50) then

@@ -12,3 +12,6 @@ Execução 49139818128 aprovada: 12 casos de preferências e compilação LuaJIT
 
 ### Correção do ensaio meteorológico
 Execução 49139985969 falhou antes da compilação/testes: primeiro hunk do patch tinha uma linha parcial em vez do contexto completo. Corrigido o hunk e conferidos todos os contextos/contagens de ambos os patches por aplicação em memória à base V1.3.0. Nova execução CI necessária; nenhuma alteração no pacote estável.
+
+## Estado visível das preferências
+Execução 49140120104 aprovada: compilação LuaJIT, 12 casos de preferências, previsão válida/parcial, 15 entradas inválidas e três casos de cache. Correção do hunk confirmada. Novo preferences-status.patch reutiliza rodapé existente para indicar indisponibilidade da persistência ou falha de gravação, permite repetir somente gravação das preferências atuais ao tocar no aviso, sem repetir comandos de hardware/rede. Quatro verificações adicionais do estado de preferências e repetição simulada; área de toque e desenho revisados estaticamente, não validados no Kindle. Nenhum novo controle no layout original quando gravação funciona. Teste físico pendente. Custo adicional R$ 0,00; sem publicação.

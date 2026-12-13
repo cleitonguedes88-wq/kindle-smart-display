@@ -41,3 +41,14 @@ end
 o,c=make({});o:_loadPanelPreferences();o.persistence=nil
 assert(not o:_savePreferences() and c.notice)
 print("OK preferences: 12 cases, legacy values, corrupt settings, unavailable store, snapshot and save errors")
+
+o,c=make({});o:_loadPanelPreferences()
+assert(o:_preferencesStatus()=="Preferências salvas automaticamente")
+c.flushFalse=true;o.preview.brightness=55
+assert(not o:_savePreferences() and o:_preferencesStatus()=="Não salvo · Toque para tentar")
+c.flushFalse=false
+assert(o:_savePreferences() and not o.preferences_unsaved and c.written.brightness==55)
+assert(o:_preferencesStatus()=="Preferências salvas automaticamente")
+o,c=make({});c.readError=true;o:_loadPanelPreferences()
+assert(o:_preferencesStatus()=="Configurações indisponíveis")
+print("OK preferences status: 4 cases, failure, retry, unavailable storage")

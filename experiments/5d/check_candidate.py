@@ -8,7 +8,7 @@ before = source.read_bytes()
 with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp) / "ksd-main.lua"
     path.write_bytes(before)
-    for name in ("preferences.patch", "forecast-validation.patch"):
+    for name in ("preferences.patch", "forecast-validation.patch", "preferences-status.patch"):
         subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1",
                         "-i", str(ROOT / "experiments/5d" / name)],
                        cwd=tmp, check=True)
