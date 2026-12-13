@@ -1,0 +1,112 @@
+--- a/ksd-main.lua
++++ b/ksd-main.lua
+@@ -1172,4 +1172,8 @@
+-        {text="Salvar",is_enter_default=true,callback=function()
+-            if not self.panel_open then UIManager:close(dialog);return end
+-            self:_resetReturnTimer()
+-            local entry=magicEntry(dialog:getInputText())
++        {text="Localizar IP",callback=function()
++            if not self.panel_open then UIManager:close(dialog);return end
++            UIManager:close(dialog);self:_locateMagicIP(index)
++        end},
++        {text="Salvar",is_enter_default=true,callback=function()
++            if not self.panel_open then UIManager:close(dialog);return end
++            self:_resetReturnTimer()
++            local entry=magicEntry(dialog:getInputText())
+@@ -1245,1 +1249,72 @@
+-local function sendMagicPower(entry,want)
++-- Read-only recovery using known LAN neighbors. No blind reassociation.
++local function magicIPCandidate(registry,index,route,neighbors)
++    local key=tostring(index)
++    local old=registry[key]
++    local mac=old and magicMAC(old.mac)
++    if not mac or not route then return nil,"Cadastro ou rede local indisponível" end
++    local found
++    for ip,neighbor in pairs(neighbors) do
++        if magicMAC(neighbor)==mac and privateMagicIP(ip)==ip
++            and ip:sub(1,#route.prefix)==route.prefix then
++            if found then return nil,"Mais de um IP para o MAC cadastrado" end
++            found=ip
++        end
++    end
++    if not found then return nil,"MAC não encontrado nos vizinhos da rede" end
++    for k,v in pairs(registry) do
++        if k~=key and (v.ip==found or magicMAC(v.mac)==mac) then
++            return nil,"IP ou MAC já cadastrado em outra fita"
++        end
++    end
++    return {ip=found,mac=mac}
++end
++function DigitalClock:_locateMagicIP(index)
++    self:_cancelMagicRefresh();self:_cancelMagicScan();self:_resetReturnTimer()
++    local function notice(msg)
++        UIManager:show(InfoMessage:new{text=msg,timeout=5})
++    end
++    if not self:_magicVisible() or not self:_magicOnline() then
++        notice("Conecte o Kindle ao Wi-Fi local.");return
++    end
++    local key=tostring(index)
++    local old=self.magic_registry[key]
++    local route=magicSubnet()
++    if not route then notice("Rede local não identificada. Cadastro preservado.");return end
++    local candidate,err=magicIPCandidate(self.magic_registry,index,route,magicARP(route))
++    if not candidate then notice((err or "IP não localizado")..". Use Cadastrar fitas ou Consultar IP.");return end
++    local function validate()
++        if not self:_magicVisible() or not self:_magicOnline() or self.magic_registry[key]~=old then
++            return nil,"Cadastro ou conexão mudou"
++        end
++        local current=magicSubnet()
++        if not current or current.iface~=route.iface or current.prefix~=route.prefix then
++            return nil,"Rede alterada"
++        end
++        local entry,why=magicIPCandidate(self.magic_registry,index,current,magicARP(current))
++        if not entry or entry.ip~=candidate.ip or entry.mac~=candidate.mac then return nil,why or "IP mudou" end
++        local state,reason=queryMagicState(entry.ip,1.5)
++        if not state or state.model~=0x33 then return nil,reason or "Modelo não confirmado" end
++        local verified,message=magicPowerIdentity(entry)
++        if not verified then return nil,message end
++        return true
++    end
++    local ok,why=validate()
++    if not ok then notice((why or "Identidade não confirmada")..". Cadastro preservado.");return end
++    if candidate.ip==old.ip then notice("O IP cadastrado continua correto.");self:_startMagicRefresh();return end
++    local ButtonDialog=require("ui/widget/buttondialog")
++    local function close()
++        self:_closeMagicWizard();self:_resetReturnTimer()
++    end
++    self:_cancelReturnTimer()
++    self.magic_wizard=ButtonDialog:new{title=self.lights[index].name..": atualizar IP?\n"..old.ip.." → "..candidate.ip.."\nMAC preservado. Nenhuma fita será acionada.",
++        dismissable=false,width=math.floor(self.dimen.w*0.85),
++        buttons={{{text="Cancelar",callback=close},{text="Confirmar",callback=function()
++            close()
++            local confirmed,reason=validate()
++            if not confirmed then notice((reason or "Identidade não confirmada")..". Cadastro preservado.");return end
++            if not self:_saveMagicRegistry(index,candidate) then notice("Falha ao salvar cadastro.");return end
++            self:_startMagicRefresh()
++        end}}}}
++    UIManager:show(self.magic_wizard)
++end
++local function sendMagicPower(entry,want)
+@@ -1603,1 +1678,1 @@
+-                    if not state or state.model~=0x33 or (e.mac and mac and e.mac~=mac) then
++                    if not state or state.model~=0x33 or not magicMAC(e.mac) or not mac or e.mac~=mac then
+@@ -1606,1 +1681,1 @@
+-                    e.mac=mac or e.mac
++                    e.mac=mac
+@@ -1625,2 +1700,2 @@
+-            if not used[candidate.ip] then
+-                rows[#rows+1]={{text=candidate.ip..'  |  '..(candidate.mac or 'MAC não disponível'),callback=function()
++            if not used[candidate.ip] and magicMAC(candidate.mac) then
++                rows[#rows+1]={{text=candidate.ip..'  |  '..candidate.mac,callback=function()
+@@ -1667,3 +1742,8 @@
+-            if state and state.model==0x33 then
+-                results[#results+1]={ip=ip,mac=magicARP(route)[ip]}
+-                self.magic_status='Encontradas '..#results..'/3';self:_panelRedraw()
++            if state and state.model==0x33 then
++                local mac=magicARP(route)[ip]
++                local duplicate=false
++                for _,v in ipairs(results) do if v.mac==mac then duplicate=true;break end end
++                if magicMAC(mac) and not duplicate then
++                    results[#results+1]={ip=ip,mac=mac}
++                    self.magic_status='Encontradas '..#results..'/3';self:_panelRedraw()
++                end
