@@ -18,7 +18,7 @@ jobs:
       - name: Testar modelo antigo e experimental
         run: |
           python3 -m unittest discover -s tests -p 'test_ota_recovery_model.py' -v
-          python3 -m unittest discover -s experiments/5b -p 'test_recovery_model.py' -v
+          python3 -m unittest discover -s experiments/5b -p 'test_*.py' -v
       - name: Conferir pacote estavel
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 34e96bf3df7064215f7a9c6e8ded583d040bef12
