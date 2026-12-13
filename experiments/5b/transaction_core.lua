@@ -49,7 +49,7 @@ local function anchor(io,n)
 end
 function M.install(io,candidate)
     local s=state(io)
-    assert(ready(io,s),"not ready")
+    assert(ready(io,s) and io.floor()==s.highest,"not ready")
     -- verify() is a trusted adapter, not a cryptographic implementation.
     -- It must bind the entire manifest and payload, validate expiry and base.
     local c=io.verify(candidate)

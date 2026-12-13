@@ -161,3 +161,9 @@ d.files.candidate=C
 local c=request();c.sequence=14
 assert(core.install(adapter(d),c) and consistent(d) and d.s.highest==14)
 print("OK renewal: expired authenticated baseline; read-only classification; 16 rejected cases; later install")
+
+-- A ready-looking local state ahead of the independent floor cannot install.
+d=initial();d.floor=11
+reject(function()core.install(adapter(d),request())end)
+assert(d.files.slotB==nil and d.s.highest==12 and d.floor==11)
+print("OK install refuses unanchored ready state")
