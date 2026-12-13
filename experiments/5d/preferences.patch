@@ -1,0 +1,43 @@
+--- a/ksd-main.lua
++++ b/ksd-main.lua
+@@ -513,3 +513,8 @@
+-    self.persistence = store
+-    local saved = store:readSetting("preferences")
+-    if type(saved) ~= "table" then return end
++    self.persistence = store
++    local read_ok, saved = pcall(store.readSetting, store, "preferences")
++    if not read_ok then
++        logger.warn("Kindle Smart Display: settings read failed", saved)
++        self.persistence = nil
++        return
++    end
++    if type(saved) ~= "table" then return end
+@@ -537,6 +542,17 @@
+-        self.persistence:saveSetting(key, value)
+-        self.persistence:flush()
+-    end)
+-    if not ok then logger.warn("Kindle Smart Display: save failed", err) end
+-    return ok
+-end
++        assert(self.persistence:saveSetting(key, value)~=false, "saveSetting failed")
++        assert(self.persistence:flush()~=false, "flush failed")
++    end)
++    if not ok then logger.warn("Kindle Smart Display: save failed", err) end
++    return ok
++end
++
++function DigitalClock:_savePreferences()
++    -- Keep a snapshot, not the mutable preview table owned by the active UI.
++    local snapshot={}
++    for k,v in pairs(self.preview) do snapshot[k]=v end
++    if self:_savePanelSettings("preferences",snapshot) then return true end
++    UIManager:show(InfoMessage:new{
++        text="Não foi possível confirmar que a configuração foi salva. A alteração vale nesta sessão.",
++        timeout=5})
++    return false
++end
+@@ -2335,2 +2351,2 @@
+-                self:_savePanelSettings("preferences", self.preview)
+-                break
++                self:_savePreferences()
++                break

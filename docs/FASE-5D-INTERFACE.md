@@ -1,0 +1,8 @@
+# Fase 5D — Interface e funcionalidades (experimental)
+
+Base V1.3.0 34e96bf3df7064215f7a9c6e8ded583d040bef12. Fase 5C: execução 49139620063 aprovada, cinco patches aplicados, compilação LuaJIT e 38 cenários CI (11 IP, 10 cenas, 8 busca, 9 confirmação); SHA-256 do candidato dfabb218227681b53fa58c3bf484b7685cea2e93f5511a264d446a1687d830b5. Validação física pendente. Não misturar os candidatos ainda.
+
+Diretriz: preservar quatro telas, layout, gestos e valores existentes; priorizar falhas concretas, sem inventar recursos ou refazer interface. Atualizações rotineiras via Wi-Fi, recuperação offline, custo adicional R$ 0,00. Não publicar, assinar nem alterar Kindle sem autorização específica.
+
+## Preferências e persistência
+Auditoria de ksd-main.lua: leitura de preferences fora de pcall podia interromper abertura em caso de erro; gravação ignorava retorno explícito false; UI não informava falha de persistência e passava tabela de preview mutável. preferences.patch protege leitura, mantém valores padrão de fallback existentes e deixa persistência indisponível nessa sessão se leitura lançar erro (evita tentar salvar sobre dados não lidos); trata false explícito em saveSetting/flush como falha, sem exigir retorno true de métodos que retornam nil; passa cópia rasa das preferências escalares; avisa sobre falha de gravação sem afirmar que alterações de hardware foram revertidas. Não garante atomicidade/durabilidade de LuaSettings nem valida comportamento real do KOReader. Mantém valores padrão, chaves, migração antiga e gestos. Doze cenários preparados com funções literais e adaptadores simulados. Sem alteração de arquivos de produção. Teste físico e integração posterior pendentes.
