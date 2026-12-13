@@ -103,3 +103,61 @@ reject(function()core.install(io,request())end)
 assert(d.files.target==A and d.s.highest==13 and d.s.pending==C and d.floor==12)
 assert(core.recover(adapter(d),false) and consistent(d) and d.s.highest==13)
 print("OK Lua: 5 installation cuts; "..count.." recovery cuts; 4 damaged-backup cuts; 12 rejected candidates; base/floor failures")
+
+-- Same-payload renewal is publication-only. Even a valid renewal must not
+-- reserve a device sequence or alter the active file, backups or floor.
+local function baseline()
+    return {sequence=12,payload=A,base=B,version="1.3.0",size=123566,
+        authenticated=true,expired=true}
+end
+local function renewed()
+    local c=baseline();c.sequence=13;c.expired=false;return c
+end
+local function renewal_adapter(d)
+    local io=adapter(d)
+    io.verify=function(c)
+        if c.authenticated==true and c.expired==false then return clone(c) end
+    end
+    io.verifyBaseline=function(b)
+        if b.authenticated==true then return clone(b) end
+    end
+    io.writeState=function()error("renewal must not write state")end
+    io.copy=function()error("renewal must not copy files")end
+    io.advanceFloor=function()error("renewal must not advance floor")end
+    return io
+end
+d=initial();d.files.candidate=A
+assert(core.inspectRenewal(renewal_adapter(d),renewed(),baseline())=="already_installed")
+assert(consistent(d) and d.s.highest==12 and d.files.slotA==B and d.files.slotB==nil)
+reject(function()core.install(renewal_adapter(d),renewed())end)
+local invalid_renewals={
+    function(c,b,d)c.authenticated=false end,
+    function(c,b,d)b.authenticated=false end,
+    function(c,b,d)c.expired=true end,
+    function(c,b,d)c.sequence=12 end,
+    function(c,b,d)b.sequence=13 end,
+    function(c,b,d)c.version="1.3.1" end,
+    function(c,b,d)c.base=C end,
+    function(c,b,d)c.size=123567 end,
+    function(c,b,d)c.payload=C end,
+    function(c,b,d)b.payload=C end,
+    function(c,b,d)d.files.candidate=C end,
+    function(c,b,d)d.s.pending=C end,
+    function(c,b,d)d.floor=11 end,
+    function(c,b,d)d.exclusive=false end,
+    function(c,b,d)c.size=1048577 end,
+    function(c,b,d)c.version="1.3" end
+}
+for _,mutate in ipairs(invalid_renewals) do
+    local c,b,d=renewed(),baseline(),initial();d.files.candidate=A
+    mutate(c,b,d)
+    reject(function()core.inspectRenewal(renewal_adapter(d),c,b)end)
+    assert(d.s.highest==12 and d.files.target==A and d.files.slotA==B and d.files.slotB==nil)
+end
+-- A genuine later installation remains possible; the renewal is not consumed.
+d=initial();d.files.candidate=A
+assert(core.inspectRenewal(renewal_adapter(d),renewed(),baseline())=="already_installed")
+d.files.candidate=C
+local c=request();c.sequence=14
+assert(core.install(adapter(d),c) and consistent(d) and d.s.highest==14)
+print("OK renewal: expired authenticated baseline; read-only classification; 16 rejected cases; later install")

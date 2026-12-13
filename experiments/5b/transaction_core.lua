@@ -87,4 +87,31 @@ function M.recover(io,use_base)
     save(io,s)
     return true
 end
+
+-- Publication-only renewal: do not install an already active payload.
+-- verifyBaseline must authenticate the reference even if it has expired;
+-- verify must authenticate the new manifest, expiry and actual payload.
+-- Neither adapter may mutate the transaction state.
+local function release(c)
+    return type(c)=="table" and seq(c.sequence)
+        and hash(c.payload) and hash(c.base)
+        and type(c.version)=="string" and #c.version<=24
+        and c.version:match("^%d+%.%d+%.%d+$")~=nil
+        and type(c.size)=="number" and c.size>=1 and c.size<=1048576
+        and c.size==math.floor(c.size)
+end
+function M.inspectRenewal(io,candidate,baseline)
+    local s=state(io)
+    assert(ready(io,s) and io.floor()==s.highest,"not ready")
+    local c,b=io.verify(candidate),io.verifyBaseline(baseline)
+    assert(release(c) and release(b),"invalid release metadata")
+    assert(b.payload==s.active and c.payload==s.active
+        and c.sequence>b.sequence and c.sequence>s.highest
+        and c.base==b.base and c.version==b.version and c.size==b.size
+        and io.hash("candidate")==s.active,"not a compatible renewal")
+    -- No local sequence reservation, floor advance or state/backup change.
+    -- This is informational, not authorization to install.
+    return "already_installed"
+end
+
 return M
