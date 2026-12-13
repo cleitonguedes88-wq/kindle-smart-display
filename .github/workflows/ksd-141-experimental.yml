@@ -54,6 +54,10 @@ jobs:
           python3 experiments/141/bundle/test_bundle.py
           luajit experiments/141/bundle/test_preview_action.lua
           luajit experiments/141/test_progress.lua
+          python3 -m py_compile experiments/141/offline_route/plan.py experiments/141/offline_route/build_display.py
+          python3 experiments/141/offline_route/build_display.py ksd-main.lua experiments/141/display_guard "$RUNTIME_TEST/ordinary-141.lua"
+          printf '%s  %s\n' 'ca1d16aa01344edba00a4a2d56b1a73722baaca0c78e56d934fd8b1c37c141f6' "$RUNTIME_TEST/ordinary-141.lua" | sha256sum -c -
+          luajit experiments/141/display_guard/test_button.lua "$RUNTIME_TEST/ordinary-141.lua"
       - name: Preservar arquivos de producao
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 85ef7d92cb531ea60233316822a9b13d802c73b2
