@@ -24,14 +24,29 @@ class Disk:
     base: str = "factory"
 
 
+def valid_sequence(value):
+    return type(value) is int and 0 <= value <= 999999999
+
+
+def identity(value):
+    # Symbolic identity in this model; real implementation requires SHA-256.
+    return type(value) is str and bool(value)
+
+
+def valid_storage(d):
+    return (type(d.marker) is bool and type(d.slots) is tuple
+            and len(d.slots) == 2
+            and all(v is None or identity(v) for v in d.slots)
+            and identity(d.target) and identity(d.base))
+
+
 def valid_state(d):
     s = d.state
-    return (isinstance(s, State) and type(s.highest) is int
-            and 0 <= s.highest <= 999999999
-            and s.slot in (0, 1) and isinstance(s.active, str)
-            and bool(s.active) and isinstance(s.backup, str)
-            and bool(s.backup)
-            and (s.pending is None or isinstance(s.pending, str) and bool(s.pending)))
+    return (valid_storage(d) and isinstance(s, State)
+            and valid_sequence(s.highest)
+            and type(s.slot) is int and s.slot in (0, 1)
+            and identity(s.active) and identity(s.backup)
+            and (s.pending is None or identity(s.pending)))
 
 
 def backup_ok(d):
@@ -49,19 +64,27 @@ def write_slot(d, index, value):
     return replace(d, slots=tuple(slots))
 
 
-def activate(d, *, trusted_first_activation=False):
-    """Never reset existing state; ambiguous marker-only fails closed."""
-    if d.marker:
-        raise ValueError("already activated or marker without valid state")
+def activate(d, *, trusted_first_activation=False, trusted_min_sequence=None):
+    """Never reset existing state; marker repair requires external trust.
+
+    The trusted floor is an abstract authenticated input, not a local file.
+    A structurally valid older state is not sufficient proof of freshness.
+    """
+    if not valid_storage(d) or d.marker:
+        raise ValueError("already activated or ambiguous storage")
     if d.state is not None:
-        # Finish the marker only; do not create, reset or lower state.
-        if not valid_state(d) or not backup_ok(d) or d.state.pending is not None or d.target != d.state.active:
-            raise ValueError("ambiguous state")
+        if (not valid_state(d) or not backup_ok(d) or d.state.pending is not None
+                or d.target != d.state.active or not valid_sequence(trusted_min_sequence)
+                or d.state.highest < trusted_min_sequence):
+            raise ValueError("ambiguous or stale state")
+        # Only write the missing marker; retain the exact existing state.
         yield replace(d, marker=True)
         return
     # An external trusted provisioning proof is REQUIRED; absence of local
     # files alone cannot distinguish first activation from total state loss.
-    if not trusted_first_activation or d.target != d.base or d.base != "factory" or d.slots != (None, None):
+    if (trusted_first_activation is not True or trusted_min_sequence != 0
+            or not valid_sequence(trusted_min_sequence) or d.target != d.base
+            or d.base != "factory" or d.slots != (None, None)):
         raise ValueError("unproven first activation")
     # Initial backup staged; its presence alone never grants reactivation.
     d = write_slot(d, 0, d.target)
@@ -72,9 +95,9 @@ def activate(d, *, trusted_first_activation=False):
 
 
 def install(d, *, seq, payload, base, verified=False):
-    if (not ready(d) or not verified or type(seq) is not int
-            or not d.state.highest < seq <= 999999999
-            or base != d.state.active or not payload or payload == base):
+    if (not ready(d) or verified is not True or not valid_sequence(seq)
+            or seq <= d.state.highest
+            or base != d.state.active or not identity(payload) or payload == base):
         raise ValueError("candidate rejected")
     old = d.state
     free = 1 - old.slot
