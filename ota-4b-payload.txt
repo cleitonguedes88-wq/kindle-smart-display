@@ -1,1 +1,2 @@
 KSD OTA 4B - pacote de teste, sem codigo executavel.
+TESTE CONTROLADO DE FALHA OTA
