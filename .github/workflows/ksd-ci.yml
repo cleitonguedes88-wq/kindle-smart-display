@@ -2,6 +2,7 @@
 name: KSD - Testes automatizados
 
 on:
+  workflow_call:
   push:
     branches:
       - develop
