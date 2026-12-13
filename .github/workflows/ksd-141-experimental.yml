@@ -19,13 +19,16 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_ota_*.py' -v
           python3 -m unittest discover -s experiments/5b -p 'test_*.py' -v
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends luajit
+          sudo apt-get install -y --no-install-recommends luajit lua-filesystem
           luajit experiments/5b/test_transaction_core.lua
           luajit experiments/5b/test_local_floor.lua
           python3 experiments/5b/run_host_lock_checks.py
           luajit experiments/141/test_transition_contract.lua
           luajit experiments/141/test_boot_gate.lua
           luajit experiments/141/test_transition_orchestrator.lua
+          PORT_TEST="$(mktemp -d /tmp/ksd-ports.XXXXXXXX)"
+          trap 'rm -rf -- "$PORT_TEST"' EXIT
+          luajit experiments/141/test_file_ports.lua "$PORT_TEST"
       - name: Preservar arquivos de producao
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 85ef7d92cb531ea60233316822a9b13d802c73b2
