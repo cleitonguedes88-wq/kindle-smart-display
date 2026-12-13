@@ -1,0 +1,75 @@
+
+name: KSD - Teste de assinatura isolada
+
+on:
+  push:
+    branches:
+      - develop
+    paths:
+      - '.github/workflows/ksd-signing-test.yml'
+
+permissions: {}
+
+jobs:
+  assinatura-isolada:
+    name: Testar assinatura isolada
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: signing-test
+
+    steps:
+      - name: Testar assinatura RSA e SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf -- "$WORK"' EXIT
+          cd "$WORK"
+
+          echo "Gerando chave descartavel"
+
+          openssl genpkey -algorithm RSA \
+            -pkeyopt rsa_keygen_bits:3072 \
+            -out test-private.pem
+
+          openssl pkey -in test-private.pem \
+            -pubout -out test-public.pem
+
+          printf 'KSD-SIGNING-TEST-V1\n' > payload.txt
+
+          openssl dgst -sha256 \
+            -sign test-private.pem \
+            -out payload.sig payload.txt
+
+          openssl dgst -sha256 \
+            -verify test-public.pem \
+            -signature payload.sig payload.txt
+
+          echo "OK - Assinatura original valida"
+
+          cp payload.txt altered.txt
+          printf 'ADULTERADO\n' >> altered.txt
+
+          if openssl dgst -sha256 \
+            -verify test-public.pem \
+            -signature payload.sig altered.txt; then
+            echo "ERRO - Arquivo adulterado aceito"
+            exit 1
+          fi
+
+          echo "OK - Arquivo adulterado rejeitado"
+
+          python3 -c 'from pathlib import Path; s=Path("payload.sig").read_bytes(); Path("altered.sig").write_bytes(bytes([s[0]^1])+s[1:])'
+
+          if openssl dgst -sha256 \
+            -verify test-public.pem \
+            -signature altered.sig payload.txt; then
+            echo "ERRO - Assinatura adulterada aceita"
+            exit 1
+          fi
+
+          echo "OK - Assinatura adulterada rejeitada"
+          echo "SUCESSO: 3 de 3 testes aprovados."
+          echo "Nenhuma atualizacao publicada."
