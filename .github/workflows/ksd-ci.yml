@@ -494,3 +494,49 @@ jobs:
               timeout=30
           )
           PY
+
+
+
+  validacao-final:
+    name: Validacao final KSD
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    needs:
+      - integridade-ota
+      - sintaxe-lua
+      - testes-funcionais
+      - seguranca-ota
+      - testes-regressao
+
+    if: ${{ always() }}
+
+    steps:
+      - name: Conferir resultados obrigatorios
+        env:
+          INTEGRIDADE: ${{ needs.integridade-ota.result }}
+          SINTAXE: ${{ needs.sintaxe-lua.result }}
+          FUNCIONAIS: ${{ needs.testes-funcionais.result }}
+          SEGURANCA: ${{ needs.seguranca-ota.result }}
+          REGRESSAO: ${{ needs.testes-regressao.result }}
+        run: |
+          set -eu
+
+          echo "Integridade OTA: $INTEGRIDADE"
+          echo "Sintaxe LuaJIT: $SINTAXE"
+          echo "Testes funcionais: $FUNCIONAIS"
+          echo "Seguranca OTA: $SEGURANCA"
+          echo "Testes de regressao: $REGRESSAO"
+
+          if [ "$INTEGRIDADE" != "success" ] ||
+             [ "$SINTAXE" != "success" ] ||
+             [ "$FUNCIONAIS" != "success" ] ||
+             [ "$SEGURANCA" != "success" ] ||
+             [ "$REGRESSAO" != "success" ]; then
+              echo "REPROVADO: Existem testes pendentes ou com falha."
+              exit 1
+          fi
+
+          echo "APROVADO: Todas as verificacoes obrigatorias passaram."
+          echo "Disponivel para revisao do proprietario."
+          echo "Nenhuma atualizacao foi publicada."
