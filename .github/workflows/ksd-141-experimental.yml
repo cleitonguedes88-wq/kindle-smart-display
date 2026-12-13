@@ -60,13 +60,3 @@ jobs:
           git diff --exit-code FETCH_HEAD HEAD -- ksd-main.lua ksd-manifest.txt ksd-manifest.sig ksd_public.pem tests/ .github/workflows/ksd-ci.yml .github/workflows/ksd-publication-test.yml .github/workflows/ksd-signing-test.yml
           printf '%s  %s\n' '6f95bb47ba2873f3b3d2cda3e0027b3933c1c5de991c2669aa8dfe98d5d6c625' ksd-main.lua | sha256sum -c -
           openssl dgst -sha256 -verify ksd_public.pem -signature ksd-manifest.sig ksd-manifest.txt
-      - name: Copia temporaria de fontes publicas para auditoria local
-        run: |
-          git archive --format=zip --output="$RUNNER_TEMP/ksd-public-source.zip" HEAD ksd-main.lua ksd-manifest.txt ksd-manifest.sig ksd_public.pem experiments/141
-      - name: Disponibilizar fontes para conferencia local (sem pacote OTA)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ksd-public-source-audit
-          path: ${{ runner.temp }}/ksd-public-source.zip
-          retention-days: 1
-          if-no-files-found: error
