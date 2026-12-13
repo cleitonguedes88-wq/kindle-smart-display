@@ -28,7 +28,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Testar validador de manifestos
-        run: python3 -m unittest discover -s tests -p 'test_ota_manifest.py' -v
+        run: python3 -m unittest discover -s tests -p 'test_ota_*.py' -v
 
       - name: Verificar manifestos e progressao OTA
         shell: bash

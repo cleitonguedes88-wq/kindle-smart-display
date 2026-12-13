@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - develop
-      - hardening/ksd-fase-4e
     paths:
       - '.github/workflows/ksd-publication-test.yml'
       - '.github/workflows/ksd-ci.yml'
@@ -38,10 +37,7 @@ jobs:
           set -euo pipefail
           umask 077
 
-          case "$GITHUB_REF" in
-            refs/heads/develop|refs/heads/hardening/ksd-fase-4e) ;;
-            *) echo "Branch nao autorizada para simulacao"; exit 1 ;;
-          esac
+          test "$GITHUB_REF" = "refs/heads/develop"
 
           WORK="$(mktemp -d)"
           trap 'rm -rf -- "$WORK"' EXIT
