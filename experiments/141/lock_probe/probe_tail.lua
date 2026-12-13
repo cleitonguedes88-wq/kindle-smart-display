@@ -10,7 +10,7 @@ else
 end
 local root=lfs.currentdir()
 assert((ffi.arch=="arm" and root=="/mnt/us/koreader") or
-    (ffi.arch=="x64" and root:match("^/tmp/ksd%-lock%-probe%.[A-Za-z0-9]+$")),"wrong test directory")
+    (ffi.arch=="x64" and root:match("^/tmp/ksd%-lock%-probe%.[A-Za-z0-9_]+$")),"wrong test directory")
 local dir=root.."/ksd-lock-test-only"
 local path=dir.."/sentinel.txt"
 local marker="KSD-LOCK-PROBE-V1\n"

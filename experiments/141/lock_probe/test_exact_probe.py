@@ -9,7 +9,7 @@ candidate = (b"local Lock=(function()\n" +
              (root / "native_lock.lua").read_bytes() +
              b"end)()\n" +
              (root / "lock_probe/probe_tail.lua").read_bytes())
-expected = "dba8853247677cc6350d4d177a9614cf2cea41d51a5e98fccb8421ec3304ee63"
+expected = "0239f05979b3fe833a7caa5586f728cc47fe4ca43e38f45bf6e02ac002721cc2"
 assert hashlib.sha256(candidate).hexdigest() == expected, "probe identity mismatch"
 with tempfile.TemporaryDirectory(prefix="ksd-lock-probe.", dir="/tmp") as tmp:
     path = Path(tmp) / "ksd_teste_bloqueio.lua"
