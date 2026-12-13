@@ -34,11 +34,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BASELINE="$(mktemp)"
-          trap 'rm -f -- "$BASELINE"' EXIT
+          BASELINE="$(mktemp -d)"
+          trap 'rm -rf -- "$BASELINE"' EXIT
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git refs/heads/main
-          git show FETCH_HEAD:ksd-manifest.txt > "$BASELINE"
-          python3 tests/validate_ota_manifest.py --baseline "$BASELINE"
+          echo "Baseline main: $(git rev-parse FETCH_HEAD)"
+          git show FETCH_HEAD:ksd-manifest.txt > "$BASELINE/manifest.txt"
+          git show FETCH_HEAD:ksd-manifest.sig > "$BASELINE/manifest.sig"
+          openssl dgst -sha256 -verify ksd_public.pem -signature "$BASELINE/manifest.sig" "$BASELINE/manifest.txt"
+          python3 tests/validate_ota_manifest.py --baseline "$BASELINE/manifest.txt"
 
   sintaxe-lua:
     name: Validar sintaxe LuaJIT

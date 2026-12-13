@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - develop
+      - hardening/ksd-fase-4e
     paths:
       - '.github/workflows/ksd-publication-test.yml'
       - '.github/workflows/ksd-ci.yml'
@@ -37,7 +38,10 @@ jobs:
           set -euo pipefail
           umask 077
 
-          test "$GITHUB_REF" = "refs/heads/develop"
+          case "$GITHUB_REF" in
+            refs/heads/develop|refs/heads/hardening/ksd-fase-4e) ;;
+            *) echo "Branch nao autorizada para simulacao"; exit 1 ;;
+          esac
 
           WORK="$(mktemp -d)"
           trap 'rm -rf -- "$WORK"' EXIT
@@ -67,7 +71,10 @@ jobs:
           echo "OK - Assinatura do manifesto"
 
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git refs/heads/main
+          echo "Baseline main: $(git rev-parse FETCH_HEAD)"
           git show FETCH_HEAD:ksd-manifest.txt > "$WORK/baseline-manifest.txt"
+          git show FETCH_HEAD:ksd-manifest.sig > "$WORK/baseline-manifest.sig"
+          openssl dgst -sha256 -verify ksd_public.pem -signature "$WORK/baseline-manifest.sig" "$WORK/baseline-manifest.txt"
           python3 tests/validate_ota_manifest.py --baseline "$WORK/baseline-manifest.txt"
 
           echo "SUCESSO - Simulacao de publicacao aprovada."
