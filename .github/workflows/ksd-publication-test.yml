@@ -10,7 +10,12 @@ on:
 permissions: {}
 
 jobs:
+  testes-obrigatorios:
+    name: Executar testes obrigatorios KSD
+    uses: ./.github/workflows/ksd-ci.yml
+
   publicacao-simulada:
+    needs: testes-obrigatorios
     name: Simular publicacao controlada
     runs-on: ubuntu-24.04
     timeout-minutes: 5
