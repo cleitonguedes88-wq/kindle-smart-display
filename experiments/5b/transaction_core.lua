@@ -68,6 +68,7 @@ function M.install(io,candidate)
 end
 function M.recover(io,use_base)
     local s=state(io)
+    assert(s.pending~=nil or io.floor()==s.highest,"unanchored ready state")
     local source,selected=slot(s.slot),s.backup
     if use_base==true then
         source,selected="base",BASE
