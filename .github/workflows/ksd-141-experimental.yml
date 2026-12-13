@@ -24,6 +24,7 @@ jobs:
           luajit experiments/5b/test_local_floor.lua
           python3 experiments/5b/run_host_lock_checks.py
           luajit experiments/141/test_transition_contract.lua
+          luajit experiments/141/test_boot_gate.lua
       - name: Preservar arquivos de producao
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 85ef7d92cb531ea60233316822a9b13d802c73b2
