@@ -4,6 +4,7 @@
 -- singleInstance is independently established by the caller, never inferred
 -- from a clear process census. Absence/uncertainty fails closed.
 local Lock=dofile("experiments/141/native_lock.lua")
+local Provision=dofile("experiments/141/provision_lock.lua")
 local Put=dofile("experiments/141/durable_put.lua")
 local Files=dofile("experiments/141/file_ports.lua")
 local Paths=dofile("experiments/141/runtime_paths.lua")
@@ -22,7 +23,9 @@ local function decodeState(raw)
 end
 local function build(root,state,lfs,crypto,context)
     assert(type(crypto)=="function" and type(context)=="table","trusted runtime required")
-    local lock=Lock.new(state.."/transition-141.lock",lfs)
+    local lock
+    local function held()return lock~=nil and lock.held() end
+    local function ensureLock()if not lock then lock=Lock.new(state.."/transition-141.lock",lfs) end end
     local function hash(bytes)
         local h=crypto(nil,nil,bytes);assert(digest(h),"invalid SHA256");return h
     end
@@ -38,12 +41,12 @@ local function build(root,state,lfs,crypto,context)
         mode=function(path)return lfs.symlinkattributes(path,"mode")end,
         read=read,hash=hash,decodeState=decodeState,
         put=function(path,bytes)
-            assert(lock.held(),"lock not held")
-            return Put.put(path,bytes,lfs,lock.held)
+            assert(held(),"lock not held")
+            return Put.put(path,bytes,lfs,held)
         end,
-    },lock.held)
-    p.withLock=lock.withLock
-    p.lockHeld=lock.held
+    },held)
+    p.withLock=function(fn)ensureLock();return lock.withLock(fn)end
+    p.lockHeld=held
     p.hash=hash
     p.checkSyntax=checkSyntax
     local function now()
@@ -69,7 +72,14 @@ local function build(root,state,lfs,crypto,context)
     end
     -- Only orchestration entry points, no caller access to p.put/writeIntent.
     return {
-        prepare=function(bytes,confirmed)return Orchestrator.prepare(p,bytes,confirmed)end,
+        prepare=function(bytes,confirmed)
+            assert(confirmed==true,"confirmation required")
+            -- Preflight before any write; exclusive create only, then recheck
+            -- the authenticated snapshot under the persistent lock.
+            Provision.provision(state,lfs,function()return Orchestrator.preflight(p,bytes)end)
+            ensureLock()
+            return Orchestrator.prepare(p,bytes,confirmed)
+        end,
         commit=function(bytes,confirmed)return Orchestrator.commit(p,bytes,confirmed)end,
         reviewCompletion=function(bytes)return Orchestrator.reviewCompletion(p,bytes)end,
         reviewLoaded=function(bytes)return Orchestrator.reviewLoaded(p,bytes)end,

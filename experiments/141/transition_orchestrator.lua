@@ -67,6 +67,13 @@ local function gatePort(p,bytes,historical)
     end
     return q
 end
+-- Read-only preflight for provisioning the separate lock file. No permission
+-- to replace the service. prepare/commit must reauthenticate under the lock.
+function M.preflight(p,bytes)
+    local _,current=snapshot(p,bytes)
+    assert(p.hash(current)==OLD,"migration already replaced")
+    return true
+end
 function M.prepare(p,bytes,confirmed)
     assert(confirmed==true,"confirmation required")
     return locked(p,function()

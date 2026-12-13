@@ -45,6 +45,8 @@ jobs:
           DURABLE_TEST="$(mktemp -d /tmp/ksd-durable.XXXXXXXX)"
           (trap 'rm -rf -- "$DURABLE_TEST"' EXIT; luajit experiments/141/test_durable_put.lua "$DURABLE_TEST")
           python3 experiments/141/write_probe/test_exact_probe.py
+          PROVISION_TEST="$(mktemp -d /tmp/ksd-provision.XXXXXXXX)"
+          (trap 'rm -rf -- "$PROVISION_TEST"' EXIT; luajit experiments/141/test_provision_lock.lua "$PROVISION_TEST")
           INTEGRATED_TEST="$(mktemp -d /tmp/ksd-integrated.XXXXXXXX)"
           (trap 'rm -rf -- "$INTEGRATED_TEST"' EXIT; luajit experiments/141/test_integrated_adapter.lua "$INTEGRATED_TEST")
           luajit experiments/141/probe/test_probe.lua
