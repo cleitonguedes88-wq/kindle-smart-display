@@ -25,6 +25,7 @@ jobs:
           sudo apt-get install -y luajit
           luajit -e 'assert(loadfile("experiments/5b/transaction_core.lua"))'
           luajit experiments/5b/test_transaction_core.lua
+          python3 experiments/5b/run_host_lock_checks.py
       - name: Conferir pacote estavel
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 34e96bf3df7064215f7a9c6e8ded583d040bef12

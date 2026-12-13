@@ -41,6 +41,7 @@ end
 local function anchor(io,n)
     -- Advance independent monotonic floor before changing target.
     -- If reservation succeeded but advance was interrupted, recovery retries.
+    assert(io.exclusive()==true and io.committed()==true,"lost exclusive control")
     local old=io.floor()
     assert(seq(old) and old<=n,"invalid floor")
     if old<n then assert(io.advanceFloor(n)==true,"floor advance failed") end
