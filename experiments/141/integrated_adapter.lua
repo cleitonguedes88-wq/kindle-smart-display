@@ -72,6 +72,7 @@ local function build(root,state,lfs,crypto,context)
     end
     -- Only orchestration entry points, no caller access to p.put/writeIntent.
     return {
+        progress=function(bytes)return Orchestrator.progress(p,bytes)end,
         prepare=function(bytes,confirmed)
             assert(confirmed==true,"confirmation required")
             -- Preflight before any write; exclusive create only, then recheck

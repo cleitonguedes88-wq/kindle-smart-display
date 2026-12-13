@@ -74,12 +74,16 @@ function M.prepare(p,confirmed)
         return "reboot_required"
     end)
 end
-function M.assertBinding(p)
+function M.inspectBinding(p)
     local id,expected=decode(p.readIntent())
     local current=p.readBootId()
-    assert(boot(current) and current~=id,"full device reboot required")
+    assert(boot(current),"invalid current boot identity")
     local b=binding(p)
     assert(encode(id,b)==encode(id,expected),"transition binding changed")
+    return current~=id
+end
+function M.assertBinding(p)
+    assert(M.inspectBinding(p)==true,"full device reboot required")
     return true
 end
 function M.assertReady(p)

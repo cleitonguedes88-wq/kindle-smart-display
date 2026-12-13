@@ -2,7 +2,7 @@
 
 No device access, version bump, signing or publication. The core is lazy:
 no FFI modules, service execution, network or writes at display startup.
-The button remains the guarded existing OTA action. No migration UI yet.
+The button opens a restricted migration interface; replacement stays blocked.
 """
 import argparse
 import hashlib
@@ -75,12 +75,12 @@ def preview(display, embedded):
     if digest(display) != BASE:
         raise ValueError("stable base mismatch")
     old = (HERE / "display_guard/legacy_button.lua.txt").read_bytes()
-    guard = (HERE / "display_guard/guarded_button.lua.txt").read_bytes()
+    guard = b"            ksd141PreviewAction(UIManager,InfoMessage,G_reader_settings)\n            return true\n"
     if display.count(old) != 1 or display.count(b"ksd_ota_validacao.koplugin/service.lua") != 1:
         raise ValueError("unexpected display loader")
     body = display.replace(old, guard, 1)
     # A single dormant function is prefixed; do not call it on startup.
-    return embedded + b"\n" + body
+    return embedded + b"\n" + (HERE / "bundle/preview_action.lua").read_bytes() + b"\n" + body
 
 def build(display, service, output):
     base, candidate = display.read_bytes(), service.read_bytes()

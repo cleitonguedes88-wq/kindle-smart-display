@@ -72,7 +72,35 @@ end
 function M.preflight(p,bytes)
     local _,current=snapshot(p,bytes)
     assert(p.hash(current)==OLD,"migration already replaced")
+    assert(gate.loaderInactive(p.disabledSettings(),p.loaderState(),p.cachedService()),"legacy service still active")
     return true
+end
+-- Advisory UI state, never an authorization to commit. Before the lock
+-- exists this is necessarily an unlocked snapshot; preparation rechecks.
+function M.progress(p,bytes)
+    local first,current,status=snapshot(p,bytes,true)
+    local inactive=gate.loaderInactive(p.disabledSettings(),p.loaderState(),p.cachedService())
+    local rebooted=false
+    local intent=p.intentExists()
+    if intent then
+        rebooted=gate.inspectBinding({readIntent=p.readIntent,readBootId=p.readBootId,
+            authenticatedBinding=function()
+                local again,service,time=snapshot(p,bytes,true)
+                same(first,again)
+                assert(service==current and time==status,"review changed")
+                return again
+            end})
+    end
+    local stage
+    if p.hash(current)==NEW then
+        assert(intent and rebooted,"replacement lacks reboot evidence")
+        stage="completion_review"
+    elseif status=="expired" then stage="expired"
+    elseif not inactive then stage="disable_legacy"
+    elseif not intent then stage="prepare_required"
+    elseif not rebooted then stage="reboot_required"
+    else stage="migration_blocked" end
+    return {stage=stage,writeAuthorized=false}
 end
 function M.prepare(p,bytes,confirmed)
     assert(confirmed==true,"confirmation required")
@@ -80,6 +108,7 @@ function M.prepare(p,bytes,confirmed)
         local q=gatePort(p,bytes)
         local _,current=snapshot(p,bytes)
         assert(p.hash(current)==OLD,"already replaced; do not prepare again")
+        assert(gate.loaderInactive(p.disabledSettings(),p.loaderState(),p.cachedService()),"legacy service still active")
         return gate.prepare(q,true)
     end)
 end
