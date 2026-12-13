@@ -116,3 +116,72 @@ check("1159",4)
 assert(candidate:find("self.last_digit_time = time_string -- widgets have just been created",1,true),"cache initialization")
 assert(candidate:find("self:_updateClockDigits(time_string)",1,true),"callback integration")
 print("OK digits: repeated callback, clock jumps, missing cache and initialization")
+
+-- Compare complete drawing command traces with the original painter geometry.
+-- The surrounding page layout is identical in both runs; widgets are stubs.
+local function paint(source, page, settings, night, w, h, data)
+    local trace, roots, created, freed = {}, 0, 0, 0
+    local function record(...)
+        local args={...}
+        for i=1,#args do args[i]=tostring(args[i]) end
+        trace[#trace+1]=table.concat(args,"|")
+    end
+    local mt=setmetatable({sqrt=function(x) roots=roots+1;return math.sqrt(x) end},{__index=math})
+    local fixed=os.time{year=2026,month=12,day=13,hour=12,min=48,sec=0}
+    local clockos={time=function(t) return t and os.time(t) or fixed end,
+        date=function(fmt,t) return os.date(fmt,t or fixed) end}
+    local env={DigitalClock={},math=mt,os=clockos,
+        Blitbuffer={COLOR_BLACK="black",COLOR_WHITE="white",COLOR_GRAY="gray"},
+        ICONS=setmetatable({unknown={0,0,32}},{__index=function() return {0,0,16,16,16,16} end}),
+        WEATHER_CITY="São Paulo",WEATHER_RETRY=300,
+        weatherIcon=function()return "sun"end,weatherDescription=function()return "Parcialmente nublado"end,
+        Font={getFace=function(_,_,size)return size end},
+        TextWidget={new=function(_,p)
+            created=created+1
+            return {getSize=function()return {w=#p.text*p.face*0.52,h=p.face}end,
+                paintTo=function(_,_,x,y) record("text",p.text,p.face,p.bold,p.fgcolor,x,y) end,
+                free=function() freed=freed+1 end}
+        end}}
+    setmetatable(env,{__index=_G})
+    local geometry=extract(source,"local function panelPainter(","local function unit(")
+    local layout=extract(candidate,"local function unit(","function DigitalClock:_panelRedraw()")
+    local f=assert(loadstring(geometry..layout));setfenv(f,env);f()
+    local current={"C","25","0","20","30","26","60","12","90","1"}
+    local forecast={current=current,hourly={},daily={}}
+    for i=1,7 do
+        forecast.hourly[i]={"H",string.format("2026-12-13T%02d:00",11+i),"25","0","1"}
+        forecast.daily[i]={"D",string.format("2026-12-%02d",12+i),"20","30","0","20"}
+    end
+    local c=setmetatable({panel_open=true,page=page,settings_open=settings,night_active=night,
+        dimen={w=w,h=h},time_dimen={y=30,h=240},date_dimen={y=360},
+        preview={wifi=true,night_mode="auto",eco=true,auto=true,startup=true,alerts=true,brightness=30,timeout=60,interval=30},
+        powerd={getCapacity=function()return 70 end},scene=2,
+        lights={{name="Cabeceira",on=true,level=50},{name="Mesa",on=false,level=0},{name="Parede",status="A consultar"}},
+        forecast=data and forecast or nil,forecast_stamp=data and fixed-3600 or nil,
+        [1]={paintTo=function()record("clock-widget")end},
+        _getDateString=function()return "domingo, 13 de dezembro de 2026"end,
+        _wifiState=function()return true end,_wifiConnected=function()return true end,
+        _alertStatus=function()return "Ativado"end,
+        _activeAlerts=function()return data and {{"x","y","Chuva","Atenção"}} or {} end,
+        _weatherInterval=function()return 1800 end},{__index=env.DigitalClock})
+    local bb={paintRect=function(_,...)record("rect",...)end,invertRect=function(_,...)record("invert",...)end}
+    c:paintTo(bb,3,5)
+    assert(created==freed,"widget lifetime")
+    return table.concat(trace,"\n"),roots,#trace
+end
+local scenarios,total_old,total_new=0,0,0
+for _,size in ipairs({{1024,758},{800,600},{1200,900}}) do
+    for page=1,5 do
+        for _,night in ipairs({false,true}) do
+            for _,data in ipairs({false,true}) do
+                local a,x,n=paint(base,math.min(page,4),page==5,night,size[1],size[2],data)
+                local b,y,m=paint(candidate,math.min(page,4),page==5,night,size[1],size[2],data)
+                assert(a==b and n==m,"drawing trace mismatch page "..page)
+                assert(y<=x,"corner calculation regression")
+                scenarios=scenarios+1;total_old=total_old+x;total_new=total_new+y
+            end
+        end
+    end
+end
+assert(total_new<total_old,"no geometry improvement")
+print("OK paint: "..scenarios.." identical drawing traces; sqrt "..total_old.." -> "..total_new)

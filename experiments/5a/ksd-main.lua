@@ -2086,12 +2086,23 @@ local function panelPainter(bb,ox,oy,w,h)
         local x1,y1=math.floor((x+rw)*sx),math.floor((y+rh)*sy)
         if x1>x0 and y1>y0 then bb:paintRect(ox+x0,oy+y0,x1-x0,y1-y0,c or black) end
     end
+    -- Reuse identical corner geometry only within this paint pass.
+    -- No retained widgets or framebuffer allocations.
+    local corners={}
     local function roundfill(x,y,rw,rh,r,c)
         r=math.floor(math.min(r,rw/2,rh/2))
         if r<1 then rect(x,y,rw,rh,c);return end
+        local offsets=corners[r]
+        if not offsets then
+            offsets={}
+            for j=0,r-1 do
+                offsets[j+1]=r-math.sqrt(math.max(0,r*r-(r-j-0.5)^2))
+            end
+            corners[r]=offsets
+        end
         rect(x,y+r,rw,rh-2*r,c)
         for j=0,r-1 do
-            local d=r-math.sqrt(math.max(0,r*r-(r-j-0.5)^2))
+            local d=offsets[j+1]
             rect(x+d,y+j,rw-2*d,1,c)
             rect(x+d,y+rh-1-j,rw-2*d,1,c)
         end
