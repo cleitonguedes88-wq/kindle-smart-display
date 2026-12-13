@@ -5,7 +5,7 @@ local M={}
 local gate=dofile("experiments/141/boot_gate.lua")
 local BASE="6f95bb47ba2873f3b3d2cda3e0027b3933c1c5de991c2669aa8dfe98d5d6c625"
 local OLD="4eab746cf8040714864674cca6f6fd0748340e77d3a6c3971c83e8628132a993"
-local NEW="a6041927147be7fcb42a002f98e42ea03fa2aa80d1d4098292ed7624e3ffb35b"
+local NEW="3d68e7ea58e236abf781b439bedc8d72e67fd280a79aa4f98c4244c03a5846c3"
 M.BASE,M.OLD,M.NEW=BASE,OLD,NEW
 local function digest(s)
     return type(s)=="string" and #s==64 and not s:find("[^0-9a-f]")
@@ -157,7 +157,7 @@ function M.reviewLoaded(p,bytes)
         assert(p.hash(current)==NEW,"service not replaced")
         local svc=activeModule(p)
         local evidence=svc.inspectStartup()
-        assert(type(evidence)=="table" and evidence.component=="KSD-OTA-141-SESSION-V1"
+        assert(type(evidence)=="table" and evidence.component=="KSD-OTA-141-NATIVE-V1"
             and evidence.highest==14 and evidence.active==first.active
             and evidence.backup==BASE and evidence.pending=="-" and evidence.service==NEW,"runtime evidence mismatch")
         assert(activeModule(p)==svc and gate.assertBinding(q)==true,"runtime changed")

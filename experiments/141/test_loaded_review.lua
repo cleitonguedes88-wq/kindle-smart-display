@@ -51,7 +51,7 @@ local function activated()
     d.loader.enabled_plugins={{name="ksd_ota_validacao",path="plugins/ksd_ota_validacao.koplugin"}}
     d.loader.disabled_plugins={}
     d.loader.loaded_plugins={ksd_ota_validacao={path="plugins/ksd_ota_validacao.koplugin"}}
-    local evidence={component="KSD-OTA-141-SESSION-V1",highest=14,active=A,backup=M.BASE,pending="-",service=M.NEW}
+    local evidence={component="KSD-OTA-141-NATIVE-V1",highest=14,active=A,backup=M.BASE,pending="-",service=M.NEW}
     d.evidence=evidence
     d.cache={inspectStartup=assert(loadstring("return function() return evidence end","@/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/service.lua"))()}
     setfenv(d.cache.inspectStartup,{evidence=evidence})
