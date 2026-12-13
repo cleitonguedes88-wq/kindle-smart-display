@@ -25,12 +25,22 @@ jobs:
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 34e96bf3df7064215f7a9c6e8ded583d040bef12
           git diff --exit-code FETCH_HEAD HEAD -- ksd-main.lua ksd-manifest.txt ksd-manifest.sig ksd_public.pem
-      - name: Disponibilizar rascunho para assinatura offline (sem publicacao OTA)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: KSD-V1.4.0-UNSIGNED-NAO-INSTALAR
-          path: |
-            ${{ runner.temp }}/ksd-v1.4.0-unsigned/ksd-main.lua
-            ${{ runner.temp }}/ksd-v1.4.0-unsigned/ksd-manifest.txt
-          if-no-files-found: error
-          retention-days: 3
+      - name: Conferir rascunho isolado para assinatura offline
+        run: |
+          cmp "$RUNNER_TEMP/ksd-v1.4.0-unsigned/ksd-main.lua" unsigned/v1.4.0/ksd-main.lua
+          python3 - <<'PY'
+          import pathlib, sys, time
+          sys.path.insert(0, "tests")
+          from validate_ota_manifest import parse_manifest, check_payload, check_progression, check_device_eligibility
+          root = pathlib.Path("unsigned/v1.4.0")
+          assert sorted(p.name for p in root.iterdir()) == ["ksd-main.lua", "ksd-manifest.txt"]
+          manifest = (root / "ksd-manifest.txt").read_bytes()
+          now = int(time.time())
+          fields = parse_manifest(manifest, "ksd-manifest.txt", now)
+          check_payload(fields, (root / "ksd-main.lua").read_bytes())
+          check_progression(manifest, pathlib.Path("ksd-manifest.txt").read_bytes(), now)
+          check_device_eligibility(fields, 12, "d414a81f6dd5a5b46f44c64c4c41a6a1ff6095ff4facb8270354d9cad4a71eb2")
+          assert fields["sequence"] == 13 and fields["version"] == "1.4.0"
+          print("OK: unsigned files match validated candidate")
+          PY
+          sha256sum unsigned/v1.4.0/ksd-main.lua unsigned/v1.4.0/ksd-manifest.txt
