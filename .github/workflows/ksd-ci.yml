@@ -54,5 +54,34 @@ jobs:
 
               print(f"OK - {payload}: tamanho e SHA-256 validos")
 
+  sintaxe-lua:
+    name: Validar sintaxe LuaJIT
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Obter arquivos do repositorio
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Instalar LuaJIT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
+          luajit -v
+
+      - name: Validar sintaxe dos arquivos Lua
+        run: |
+          set -eu
+          luajit -e 'assert(loadfile("ksd-main.lua"))'
+          echo "OK - ksd-main.lua"
+          luajit -e 'assert(loadfile("ota-4d-main.lua"))'
+          echo "OK - ota-4d-main.lua"
+          echo "SUCESSO: Sintaxe Lua aprovada."
+
           print("SUCESSO: 3 de 3 pacotes aprovados.")
           PY
