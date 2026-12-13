@@ -26,6 +26,7 @@ jobs:
           luajit experiments/141/test_transition_contract.lua
           luajit experiments/141/test_boot_gate.lua
           luajit experiments/141/test_transition_orchestrator.lua
+          luajit experiments/141/test_completion_review.lua
           PORT_TEST="$(mktemp -d /tmp/ksd-ports.XXXXXXXX)"
           trap 'rm -rf -- "$PORT_TEST"' EXIT
           luajit experiments/141/test_file_ports.lua "$PORT_TEST"
