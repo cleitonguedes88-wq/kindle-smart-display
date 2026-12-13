@@ -1,4 +1,5 @@
 """Prepare V1.4.0 locally in an isolated directory; never sign or publish."""
+import argparse
 import hashlib
 import pathlib
 import subprocess
@@ -34,6 +35,9 @@ def reject(fn):
     raise AssertionError("invalid candidate accepted")
 
 def main():
+    parser = argparse.ArgumentParser(description="Prepare unsigned OTA files only")
+    parser.add_argument("--export-dir", type=pathlib.Path)
+    args = parser.parse_args()
     now = int(time.time())
     stable = (ROOT / "ksd-main.lua").read_bytes()
     baseline = (ROOT / NAME).read_bytes()
@@ -84,6 +88,17 @@ def main():
     print("Draft sequence: 13; version: 1.4.0; expiry to regenerate before signing")
     assert (ROOT / "ksd-main.lua").read_bytes() == stable
     assert (ROOT / NAME).read_bytes() == baseline
+    if args.export_dir is not None:
+        out = args.export_dir.resolve()
+        if out == ROOT or ROOT in out.parents:
+            raise ValueError("Export must be outside the repository")
+        out.mkdir(parents=False, exist_ok=False)
+        (out / "ksd-main.lua").write_bytes(payload)
+        (out / NAME).write_bytes(manifest)
+        assert digest((out / "ksd-main.lua").read_bytes()) == "6f95bb47ba2873f3b3d2cda3e0027b3933c1c5de991c2669aa8dfe98d5d6c625"
+        assert sorted(x.name for x in out.iterdir()) == ["ksd-main.lua", NAME]
+        print("Unsigned manifest SHA256:", digest(manifest))
+        print("Unsigned manifest expiry UTC epoch:", expires)
 
 if __name__ == "__main__":
     main()

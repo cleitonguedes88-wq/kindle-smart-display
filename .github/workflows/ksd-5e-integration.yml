@@ -19,9 +19,18 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends luajit
           python3 experiments/5e/build_and_test.py
-          python3 experiments/5e/prepare_release.py
+          python3 experiments/5e/prepare_release.py --export-dir "$RUNNER_TEMP/ksd-v1.4.0-unsigned"
           python3 -m unittest discover -s tests -p 'test_ota_*.py' -v
       - name: Conferir arquivos de producao
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 34e96bf3df7064215f7a9c6e8ded583d040bef12
           git diff --exit-code FETCH_HEAD HEAD -- ksd-main.lua ksd-manifest.txt ksd-manifest.sig ksd_public.pem
+      - name: Disponibilizar rascunho para assinatura offline (sem publicacao OTA)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: KSD-V1.4.0-UNSIGNED-NAO-INSTALAR
+          path: |
+            ${{ runner.temp }}/ksd-v1.4.0-unsigned/ksd-main.lua
+            ${{ runner.temp }}/ksd-v1.4.0-unsigned/ksd-manifest.txt
+          if-no-files-found: error
+          retention-days: 3
