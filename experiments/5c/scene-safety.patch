@@ -1,0 +1,108 @@
+--- a/ksd-main.lua
++++ b/ksd-main.lua
+@@ -1568,46 +1568,59 @@
+-function DigitalClock:_applyMagicScene(index)
+-    if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
+-    local target=cleanMagicScenes(self.magic_scenes)[tostring(index)]
+-    if not target then self:_magicSceneNotice("Salve a cena primeiro.");return end
+-    self.scene=0
+-    local function failure(i,reason,completed,preflight)
+-        self.magic_status=preflight and "Cena bloqueada" or (completed.."/3 · cena incompleta")
+-        self:_magicSceneNotice(self.lights[i].name..": "..tostring(reason or "estado não confirmado")..
+-            (preflight and ". Nenhum comando enviado." or ". Cena incompleta; alterações anteriores podem permanecer. Atualize os estados. Nenhum reenvio automático."))
+-    end
+-    -- Validate all associations and all endpoints before sending any write.
+-    for i=1,3 do
+-        local key=tostring(i);local entry=self.magic_registry[key]
+-        if not entry or magicMAC(entry.mac)~=target[key].mac then failure(i,"Associação alterada; salve a cena novamente",0,true);return end
+-        local state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+-        if not state then failure(i,err,0,true);return end
+-    end
+-    local socket=require("socket")
+-    for i=1,3 do
+-        local key=tostring(i);local entry=self.magic_registry[key];local want=target[key]
+-        local state,err=magicSceneRead(entry)
+-        if not state then self:_applyMagicReading(i,nil,err);failure(i,err,i-1,false);return end
+-        if state.on~=want.on then
+-            local sent,why=sendMagicPower(entry,want.on)
+-            socket.sleep(0.25)
+-            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+-            if not sent or not state or state.on~=want.on then failure(i,why or err,i-1,false);return end
+-        end
+-        -- Off snapshots do not write color. If powering on, power may briefly restore the previous color.
+-        if want.on and not magicSceneMatches(state,want) then
+-            local sent,why=sendMagicBrightness(entry,want)
+-            socket.sleep(0.25)
+-            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+-            if not sent or not magicSceneMatches(state,want) then failure(i,why or err,i-1,false);return end
+-        end
+-        self:_applyMagicReading(i,state)
+-    end
+-    -- Final readback of every target, since another app may change a strip during the operation.
+-    local matched=0
+-    for i=1,3 do
+-        local key=tostring(i);local state,err=magicSceneRead(self.magic_registry[key]);self:_applyMagicReading(i,state,err)
+-        if magicSceneMatches(state,target[key]) then matched=matched+1 end
+-    end
+-    if matched==3 then self.scene=index;self.magic_status="Cena aplicada · 3/3";self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." aplicada. 3/3 confirmadas.")
+-    else self.magic_status=matched.."/3 · cena incompleta";self:_magicSceneNotice("Nem todos os estados foram confirmados. Atualize antes de tentar novamente.") end
+-end
++function DigitalClock:_applyMagicScene(index)
++    if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
++    local target=cleanMagicScenes(self.magic_scenes)[tostring(index)]
++    if not target then self:_magicSceneNotice("Salve a cena primeiro.");return end
++    self.scene=0
++    local function stillReady(i)
++        local entry=self.magic_registry[tostring(i)]
++        return self:_magicVisible() and self:_magicOnline() and entry
++            and magicMAC(entry.mac)==target[tostring(i)].mac
++    end
++    local function failure(i,reason,completed,preflight)
++        self:_invalidateMagicStates()
++        self.magic_status=preflight and "Cena bloqueada" or (completed.."/3 · cena incompleta")
++        self:_magicSceneNotice(self.lights[i].name..": "..tostring(reason or "estado não confirmado")..
++            (preflight and ". Nenhum comando enviado." or ". Cena incompleta; alterações anteriores podem permanecer. Atualize os estados. Nenhum reenvio automático."))
++    end
++    -- Validate all associations and all endpoints before sending any write.
++    for i=1,3 do
++        local key=tostring(i);local entry=self.magic_registry[key]
++        if not stillReady(i) then failure(i,"Rede ou associação alterada",0,true);return end
++        local state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
++        if not state then failure(i,err,0,true);return end
++    end
++    local socket=require("socket")
++    for i=1,3 do
++        local key=tostring(i);local entry=self.magic_registry[key];local want=target[key]
++        local state,err=magicSceneRead(entry)
++        if not state then self:_applyMagicReading(i,nil,err);failure(i,err,i-1,false);return end
++        if not stillReady(i) or self.magic_registry[key]~=entry then failure(i,"Rede ou associação alterada",i-1,false);return end
++        if state.on~=want.on then
++            local sent,why=sendMagicPower(entry,want.on)
++            socket.sleep(0.25)
++            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
++            if not sent or not state or state.on~=want.on then failure(i,why or err,i-1,false);return end
++        end
++        -- Off snapshots do not write color. If powering on, power may briefly restore the previous color.
++        if want.on and not magicSceneMatches(state,want) then
++            if not stillReady(i) or self.magic_registry[key]~=entry then failure(i,"Rede ou associação alterada",i-1,false);return end
++            local sent,why=sendMagicBrightness(entry,want)
++            socket.sleep(0.25)
++            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
++            if not sent or not magicSceneMatches(state,want) then failure(i,why or err,i-1,false);return end
++        end
++        self:_applyMagicReading(i,state)
++    end
++    -- Final readback of every target, since another app may change a strip during the operation.
++    local matched=0
++    for i=1,3 do
++        local key=tostring(i)
++        if not stillReady(i) then failure(i,"Rede ou associação alterada",matched,false);return end
++        local entry=self.magic_registry[key]
++        local state,err=magicSceneRead(entry)
++        if not stillReady(i) or self.magic_registry[key]~=entry then failure(i,"Rede ou associação alterada",matched,false);return end
++        self:_applyMagicReading(i,state,err)
++        if magicSceneMatches(state,target[key]) then matched=matched+1 end
++    end
++    if matched==3 then self.scene=index;self.magic_status="Cena aplicada · 3/3";self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." aplicada. 3/3 confirmadas.")
++    else self.magic_status=matched.."/3 · cena incompleta";self:_magicSceneNotice("Nem todos os estados foram confirmados. Atualize antes de tentar novamente.") end
++end

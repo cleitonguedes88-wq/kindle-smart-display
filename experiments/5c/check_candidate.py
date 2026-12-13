@@ -10,7 +10,7 @@ before = source.read_bytes()
 with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp) / "ksd-main.lua"
     path.write_bytes(before)
-    for name in ("identity-refresh.patch", "recover-ip.patch"):
+    for name in ("identity-refresh.patch", "recover-ip.patch", "scene-safety.patch"):
         subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1",
                         "-i", str(ROOT / "experiments/5c" / name)],
                        cwd=tmp, check=True)
@@ -28,6 +28,12 @@ with tempfile.TemporaryDirectory() as tmp:
               (ROOT / "experiments/5c/test_recover_ip.lua").read_text())
     harness = pathlib.Path(tmp) / "test.lua"
     harness.write_text(script)
+    subprocess.run(["luajit", str(harness)], check=True)
+    scene_start = candidate.index("function DigitalClock:_applyMagicScene(index)")
+    scene_end = candidate.index("function DigitalClock:_showMagicSceneDialog(index)", scene_start)
+    harness.write_text((ROOT / "experiments/5c/scene_test_prelude.lua").read_text()
+                       + candidate[scene_start:scene_end]
+                       + (ROOT / "experiments/5c/test_scene.lua").read_text())
     subprocess.run(["luajit", str(harness)], check=True)
     print("Candidate SHA256:", hashlib.sha256(path.read_bytes()).hexdigest())
 assert source.read_bytes() == before
