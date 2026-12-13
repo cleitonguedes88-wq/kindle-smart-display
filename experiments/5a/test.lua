@@ -52,10 +52,13 @@ local function weather(kind)
         return 1,200
     end}
     local socketutil={set_timeout=function() count=count+1 end,reset_timeout=function() reset=reset+1 end}
-    local json={decode=function()
+    -- KOReader JSON.decode is a callable object exposing decode.simple.
+    local simple={}
+    local json={decode=setmetatable({simple=simple},{__call=function(_, body, mode)
+        assert(type(body)=="string" and mode==simple,"JSON decoder contract")
         decodes=decodes+1
         return {current={temperature_2m=25,weather_code=0},daily={temperature_2m_min={20},temperature_2m_max={30}}}
-    end}
+    end})}
     local env={WEATHER_URL="test",WEATHER_CITY="Sao Paulo",weatherDescription=function()return "clear"end,
         require=function(name) return assert(({["ssl.https"]=https,socketutil=socketutil,json=json})[name],name) end}
     setmetatable(env,{__index=_G})
