@@ -82,3 +82,4 @@ jobs:
         shell: powershell
         run: |
           & ./experiments/141/offline_route/windows/test_audit.ps1
+          & ./experiments/141/offline_route/windows/test_maintenance.ps1
