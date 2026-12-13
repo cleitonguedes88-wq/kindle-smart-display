@@ -1,0 +1,111 @@
+--- a/ksd-main.lua
++++ b/ksd-main.lua
+@@ -1785,41 +1785,67 @@
+-function DigitalClock:_setupAlerts()
+-    self.alert_items,self.alert_stamp,self.alert_failed={},nil,true
+-    self.alert_count=0
+-    local function done(success)
+-        self.alert_failed=not success
+-        if self.panel_open then self:_panelRedraw() end
+-        self:_queueAlerts(self.preview.eco and 1800 or 900)
+-    end
+-    self.pollAlerts=function()
+-        if not self.alert_pid then return end
+-        if ffiUtil.isSubProcessDone(self.alert_pid) then
+-            local ok,payload=pcall(ffiUtil.readAllFromFD,self.alert_fd)
+-            self.alert_pid,self.alert_fd=nil,nil
+-            local items={}
+-            local count=ok and type(payload)=="string" and tonumber(payload:match("^OK\t(%d+)"))
+-            if count then
+-                for line in payload:gmatch("\n([^\n]+)") do
+-                    local a,b,c,d,e,f=line:match("^(%d+)\t(%d+)\t([^\t]+)\t([^\t]+)\t([^\t]*)\t([^\t]*)$")
+-                    if not a or #a~=12 or #b~=12 then done(false);return end
+-                    items[#items+1]={a,b,c,d,e,f}
+-                end
+-                if #items~=math.min(3,count) then done(false);return end
+-                self.alert_items,self.alert_count,self.alert_stamp=items,count,os.time()
+-                done(true)
+-            else done(false) end
+-        elseif self.alert_polls>=25 then self:_cancelAlerts();done(false)
+-        else self.alert_polls=self.alert_polls+1;UIManager:scheduleIn(1,self.pollAlerts) end
+-    end
+-    self.refreshAlerts=function()
+-        if not self.panel_open or self.return_suspended or not self.preview.alerts or not self.preview.wifi or self.alert_pid then return end
+-        if self:_wifiState()==false or self:_wifiConnected()==false then self.alert_failed=true;self:_queueAlerts(60);return end
+-        local ok,pid,fd=pcall(ffiUtil.runInSubProcess,function(_,write_fd)
+-            local success,result=pcall(fetchAlerts)
+-            ffiUtil.writeToFD(write_fd,(success and result) or "ERROR",true)
+-        end,true)
+-        if not ok or type(pid)~="number" or pid<=0 or not fd then done(false);return end
+-        self.alert_pid,self.alert_fd,self.alert_polls=pid,fd,0
+-        UIManager:scheduleIn(1,self.pollAlerts)
+-    end
+-    self:_queueAlerts(8)
+-end
++-- Validate the subprocess record format, not the upstream warning's authority.
++local function decodeAlertPayload(payload)
++    if type(payload)~="string" or #payload>8192 then return nil end
++    local head,body=payload:match("^([^\n]+)\n(.*)$")
++    if not head then head=payload;body=nil end
++    local raw=head:match("^OK\t(%d+)$")
++    if not raw or #raw>9 then return nil end
++    local count=tonumber(raw)
++    local items={}
++    local function validTime(v)
++        local y,m,d,h,n=v:match("^(%d%d%d%d)(%d%d)(%d%d)(%d%d)(%d%d)$")
++        if not y then return false end
++        y,m,d,h,n=tonumber(y),tonumber(m),tonumber(d),tonumber(h),tonumber(n)
++        if m<1 or m>12 or h>23 or n>59 then return false end
++        local leap=y%4==0 and (y%100~=0 or y%400==0)
++        local days={31,leap and 29 or 28,31,30,31,30,31,31,30,31,30,31}
++        return d>=1 and d<=days[m]
++    end
++    if body then
++        for line in (body.."\n"):gmatch("([^\n]*)\n") do
++            local a,b,c,d,e,f=line:match("^(%d+)\t(%d+)\t([^\t]+)\t([^\t]+)\t([^\t]*)\t([^\t]*)$")
++            if not a or #items>=3 or not validTime(a) or not validTime(b) or a>=b then return nil end
++            -- Match the existing producer's text limits, including its ellipsis.
++            if #c>123 or #d>83 or #e>433 or #f>553 then return nil end
++            for _,v in ipairs({c,d,e,f}) do if v:find("[%c]") then return nil end end
++            items[#items+1]={a,b,c,d,e,f}
++        end
++    end
++    if #items~=math.min(3,count) then return nil end
++    return items,count
++end
++
++function DigitalClock:_setupAlerts()
++    self.alert_items,self.alert_stamp,self.alert_failed={},nil,true
++    self.alert_count=0
++    local function done(success)
++        self.alert_failed=not success
++        if self.panel_open then self:_panelRedraw() end
++        self:_queueAlerts(self.preview.eco and 1800 or 900)
++    end
++    self.pollAlerts=function()
++        if not self.alert_pid then return end
++        if ffiUtil.isSubProcessDone(self.alert_pid) then
++            local ok,payload=pcall(ffiUtil.readAllFromFD,self.alert_fd)
++            self.alert_pid,self.alert_fd=nil,nil
++            local items,count
++            if ok then items,count=decodeAlertPayload(payload) end
++            if items then
++                self.alert_items,self.alert_count,self.alert_stamp=items,count,os.time()
++                done(true)
++            else done(false) end
++        elseif self.alert_polls>=25 then self:_cancelAlerts();done(false)
++        else self.alert_polls=self.alert_polls+1;UIManager:scheduleIn(1,self.pollAlerts) end
++    end
++    self.refreshAlerts=function()
++        if not self.panel_open or self.return_suspended or not self.preview.alerts or not self.preview.wifi or self.alert_pid then return end
++        if self:_wifiState()==false or self:_wifiConnected()==false then self.alert_failed=true;self:_queueAlerts(60);return end
++        local ok,pid,fd=pcall(ffiUtil.runInSubProcess,function(_,write_fd)
++            local success,result=pcall(fetchAlerts)
++            ffiUtil.writeToFD(write_fd,(success and result) or "ERROR",true)
++        end,true)
++        if not ok or type(pid)~="number" or pid<=0 or not fd then done(false);return end
++        self.alert_pid,self.alert_fd,self.alert_polls=pid,fd,0
++        UIManager:scheduleIn(1,self.pollAlerts)
++    end
++    self:_queueAlerts(8)
++end
