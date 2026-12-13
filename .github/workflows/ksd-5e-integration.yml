@@ -19,6 +19,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends luajit
           python3 experiments/5e/build_and_test.py
+          python3 experiments/5e/prepare_release.py
+          python3 -m unittest discover -s tests -p 'test_ota_*.py' -v
       - name: Conferir arquivos de producao
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 34e96bf3df7064215f7a9c6e8ded583d040bef12
