@@ -646,6 +646,7 @@ function DigitalClock:showClock()
 
     local time_string = os.date("%H%M") -- always 24-hour format
     self.time_digit_widgets = {}
+    self.last_digit_time = time_string -- widgets have just been created from this value
     self.time_row = HorizontalGroup:new{ allow_mirroring = false }
 
     local function addDigit(index)
@@ -1920,16 +1921,30 @@ function DigitalClock:_resetReturnTimer()
     UIManager:scheduleIn(delay, callback)
 end
 
+-- Avoid rebuilding unchanged digit text; keep the existing dirty regions and
+-- scheduled refreshes for headers, alerts, and the E Ink composition.
+function DigitalClock:_updateClockDigits(time_string)
+    local previous = self.last_digit_time
+    local count = 0
+    for index = 1, 4 do
+        local digit = time_string:sub(index, index)
+        if not previous or previous:sub(index, index) ~= digit then
+            self.time_digit_widgets[index]:setText(digit)
+            count = count + 1
+        end
+    end
+    self.last_digit_time = time_string
+    return count
+end
+
 function DigitalClock:setupAutoRefreshTime()
     self:_setupWeather()
     self:_setupAlerts()
-    -- Update the four individual digits on the next minute boundary.
+    -- Update changed individual digits on the next minute boundary.
     self.autoRefreshTime = function()
         logger.dbg("updating flip clock...", os.time())
         local time_string = os.date("%H%M")
-        for index = 1, 4 do
-            self.time_digit_widgets[index]:setText(time_string:sub(index, index))
-        end
+        self:_updateClockDigits(time_string)
         local alert_key = table.concat((function() local t={} for _,a in ipairs(self:_activeAlerts()) do t[#t+1]=a[3]..a[2] end return t end)(),"|")
         local alert_changed = self.alert_key ~= alert_key
         self.alert_key=alert_key

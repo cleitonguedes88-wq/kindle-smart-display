@@ -23,3 +23,9 @@ Data: 13/12/2026. Base: main 34e96bf3df7064215f7a9c6e8ded583d040bef12, ksd-main.
 5. Manter versão estável e manifesto assinados intactos. Não ativar workflow de publicação nesta branch. Qualquer candidato executável precisa de testes isolados e processo de assinatura/publicação separado.
 
 Pendências da fase anterior: remoção da regra temporária no ambiente publication-test não confirmada; riscos físicos de gravação/ativação OTA documentados; manifesto vigente expira em 11/01/2027 21h de Brasília. Nenhuma alteração operacional nesta auditoria.
+
+## Primeiras implementações — 13/12/2026
+
+Experimento separado em experiments/5a/ksd-main.lua, com identificação visual "5A teste". O pacote assinado permanece intacto. Commit 80a3133: cache solar por ano/dia, limite de 256 KiB para corpo meteorológico e tratamento de erros, indicador de antiguidade baseado no intervalo configurado. A primeira execução 49132268051 falhou no mock JSON; correção 786f412 passou na execução 49132454974: 28.800 avaliações solares idênticas (28.800 chamadas da fórmula reduzidas a 5), oito cenários de transporte/resposta e integridade do pacote estável. São testes de funções isoladas, não medições físicas.
+
+Segunda alteração: cache do texto dos quatro dígitos inicializado na construção dos widgets, atualizando somente os caracteres alterados. O teste percorre 1.440 transições incluindo meia-noite, repetições, saltos de relógio e cache ausente. Previsão de 5.760 para 1.611 chamadas setText em um ciclo completo. As regiões dirty e as atualizações programadas de tela permanecem iguais: a alteração não comprova redução de refresh E Ink nem autonomia. Próxima etapa: confirmar CI e avaliar pintura, sem alterar comportamento de páginas, tema e alertas. Nenhuma publicação ou instalação.

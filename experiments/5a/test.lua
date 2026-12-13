@@ -75,3 +75,44 @@ end
 for _,k in ipairs({"ok","limit","oversize","ignored_sink","sink_error","transport","exception","http_error"}) do weather(k) end
 assert(candidate:find("self:_weatherInterval()+WEATHER_RETRY",1,true),"freshness policy")
 print("OK freshness threshold uses configured interval")
+
+-- Full 24-hour cycle, including midnight, repeated callbacks and clock jumps.
+local env={DigitalClock={}}
+setmetatable(env,{__index=_G})
+local code=extract(candidate,"function DigitalClock:_updateClockDigits(time_string)","function DigitalClock:setupAutoRefreshTime()")
+local fn=assert(loadstring(code));setfenv(fn,env);fn()
+local actual={}
+local clock=setmetatable({time_digit_widgets={},last_digit_time="0000"},{__index=env.DigitalClock})
+local calls=0
+for i=1,4 do
+    local index=i
+    actual[index]="0"
+    clock.time_digit_widgets[index]={setText=function(_,digit) calls=calls+1;actual[index]=digit end}
+end
+local function check(value, expected)
+    local before=calls
+    local count=clock:_updateClockDigits(value)
+    assert(count==expected and calls-before==expected,"digit count "..value)
+    assert(table.concat(actual)==value,"digit contents "..value)
+end
+for minute=1,1440 do
+    local m=minute%1440
+    local value=string.format("%02d%02d",math.floor(m/60),m%60)
+    local expected=0
+    for i=1,4 do
+        if clock.last_digit_time:sub(i,i)~=value:sub(i,i) then expected=expected+1 end
+    end
+    check(value,expected)
+end
+assert(calls==1611,"full-day call count")
+print("OK digits: 1440 minute transitions, including midnight; setText 5760 -> "..calls)
+check("0000",0)
+check("2359",4)
+check("1200",4)
+check("1200",0)
+check("1159",3)
+clock.last_digit_time=nil
+check("1159",4)
+assert(candidate:find("self.last_digit_time = time_string -- widgets have just been created",1,true),"cache initialization")
+assert(candidate:find("self:_updateClockDigits(time_string)",1,true),"callback integration")
+print("OK digits: repeated callback, clock jumps, missing cache and initialization")
