@@ -40,6 +40,8 @@ jobs:
           luajit experiments/141/display_guard/test_button.lua "$RUNTIME_TEST/display-preview.lua"
           luajit experiments/141/test_process_census.lua
           python3 experiments/141/run_process_census_check.py
+          luajit experiments/141/probe/test_probe.lua
+          python3 -m py_compile experiments/141/probe/build_probe.py
       - name: Preservar arquivos de producao
         run: |
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 85ef7d92cb531ea60233316822a9b13d802c73b2
