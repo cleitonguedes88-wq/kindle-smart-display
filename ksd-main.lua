@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.4.0 (base V1.3.0).
+-- Kindle Smart Display — V1.4.1 (base V1.3.0).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -2453,7 +2453,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
             local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
         end
-        rect(28,699,968,2);text(self:_preferencesStatus(),28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.4.0",860,707,136,40,20,false,"right")
+        rect(28,699,968,2);text(self:_preferencesStatus(),28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.4.1",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
@@ -2563,14 +2563,49 @@ function DigitalClock:onPanelTap(_,ges)
             self:_savePreferences();self:_resetReturnTimer();self:_panelRedraw();return true
         end
         if inside(585,704,265,50) then
-            local ok, service=pcall(dofile,"/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/service.lua")
-            if not ok or type(service)~="table" or type(service.check)~="function" then
-                UIManager:show(InfoMessage:new{text="Atualizador indisponível. Confira o plugin OTA no KOReader."})
-                return true
+            -- KSD-141-PREVIEW: never load an OTA service from the display.
+            local function getEnabledService()
+                local name="ksd_ota_validacao"
+                local settings=G_reader_settings:readSetting("plugins_disabled",{})
+                if type(settings)~="table" or settings[name]~=nil or
+                   G_reader_settings:isTrue("plugins_disable_external") then return nil end
+                -- PluginLoader is already initialized; never call loadPlugins.
+                local loader=package.loaded["pluginloader"]
+                if type(loader)~="table" or type(loader.enabled_plugins)~="table" or
+                   type(loader.disabled_plugins)~="table" or type(loader.loaded_plugins)~="table" then return nil end
+                local function known(v)
+                    return type(v)=="table" and
+                        (v.path=="plugins/"..name..".koplugin" or
+                         v.path=="/mnt/us/koreader/plugins/"..name..".koplugin")
+                end
+                local count=0
+                for _,v in pairs(loader.enabled_plugins) do
+                    if type(v)~="table" then return nil end
+                    if v.name==name then
+                        if not known(v) then return nil end
+                        count=count+1
+                    end
+                end
+                for _,v in pairs(loader.disabled_plugins) do
+                    if type(v)~="table" or v.name==name then return nil end
+                end
+                if count~=1 or not known(loader.loaded_plugins[name]) then return nil end
+                local service=package.loaded.ksd_ota_service_v1
+                if type(service)~="table" or type(service.check)~="function" then return nil end
+                return service
             end
-            -- Close the display to cancel its timers and allow independent recovery.
+            local function unavailable()
+                UIManager:show(InfoMessage:new{text="Atualizador indisponível. Confira o plugin OTA no KOReader."})
+            end
+            local ok, service=pcall(getEnabledService)
+            if not ok or not service then unavailable();return true end
+            local check=service.check
             self:onTapClose()
-            UIManager:scheduleIn(1,function() service.check() end)
+            UIManager:scheduleIn(1,function()
+                local valid,current=pcall(getEnabledService)
+                if not valid or current~=service or current.check~=check then unavailable();return end
+                check()
+            end)
             return true
         end
         local before = {}
