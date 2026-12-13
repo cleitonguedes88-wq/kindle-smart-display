@@ -1,0 +1,25 @@
+# Fase 5A — Auditoria de desempenho e energia
+
+Data: 13/12/2026. Base: main 34e96bf3df7064215f7a9c6e8ded583d040bef12, ksd-main.lua blob 47db39ead0681261bfc0bcebd2f81cb63e2fec9c. Revisão estática de 2373 linhas (inclui linha final vazia); sem medição física e sem alteração do pacote ou atualizador.
+
+## Comportamento atual e prioridades
+
+- L370–392, 761–769: painel mantém suspensão automática desativada, keepalive e preventScreenSaver; necessário para o relógio ativo, custo físico desconhecido. Não remover sem validar ciclo de energia do KOReader.
+- L1906–1936, 2112–2245: relógio agenda a próxima virada do minuto; nas páginas 2–4 e configurações invalida todo o painel. Mesmo na página 1, onde a região dirty é parcial, paintTo chama _paintDisplay que preenche toda a tela e inverte toda a região no modo noturno. Região de atualização do E Ink não equivale ao custo de pintura do framebuffer. Priorizar medição e preservar atualização integral quando necessário (tema, navegação, alertas, mudança de dia). Não limitar a região de pintura sem verificar a composição KOReader.
+- L2049–2096: cada texto cria, mede, pode recriar e libera TextWidget. Não há prova de vazamento. Medir contagem e tempo de pintura antes de cache; limitar cache, liberar na saída e invalidar em mudanças de tema/tamanho.
+- L177–214, 287–300, 1752–1799, 1816–1878: clima e alertas em subprocessos separados; polling de 1 s limitado e cancelamento no fechamento/suspensão já implementados. Previsão sem limite explícito de corpo enquanto INMET limita 4 MiB. Propor limite defensivo e tratamento de resposta truncada sem descartar cache válido. Com padrões 30 min e eco ativo, aproximadamente 48 consultas/dia a cada serviço; não são contagens medidas. Alertas sem conexão tentam a cada 60 s mesmo em eco; considerar backoff limitado e retomada após conexão, sem atrasar alertas quando rede está disponível.
+- L1840, 534–541: cache persistido a cada atualização de clima bem-sucedida; avaliar coalescência sem perder previsões recentes em reinício. Não reduzir durabilidade dos ajustes nem tocar estado OTA.
+- L486–496: cálculo solar repetido a cada minuto mesmo em modo manual; candidato de baixo risco: cache por ano/dia e coordenadas, preservando transições e recalculando em alteração de data.
+- L1083–1120, 959–983: Magic Home consulta até três fitas sequencialmente em callbacks, porém a operação de rede em cada callback é síncrona com limite padrão de 5 s. Redesenho por leitura. Tratar em fase 5C ou experimento separado; não modificar comandos ou comportamento de cenas nesta fase.
+- L2228–2229: indicador de antiguidade usa 35 min fixos, enquanto intervalo configurável inclui 60 min. Revisar sem esconder dados antigos.
+- L1980–2019: cancelamento de callbacks em fechamento/suspensão e reagendamento no retorno já existentes; preservar e testar duplicatas, fronteira de minuto, meia-noite e retomada.
+
+## Plano de experimentos
+
+1. Criar testes e instrumentação de pintura, contagem de widgets e chamadas de rede; medir com stubs e relógio controlado, sem gravar logs continuamente no Kindle.
+2. Priorizar cache solar e redução de redesenhos comprovadamente redundantes; testar tema dia/noite/auto, mudança de data, alertas, retorno automático, quatro páginas, navegação e configurações.
+3. Limitar corpo meteorológico e avaliar backoff de falha de conexão; preservar alertas, cache e controles manuais.
+4. Medir no aparelho, apenas com autorização específica para instalar candidato local. Comparar mesma luminosidade, Wi-Fi, página, duração e condições de carga; registrar porcentagem inicial/final e tempo de resposta. Métricas de CI são proxies, não autonomia real. Não prometer ganhos percentuais.
+5. Manter versão estável e manifesto assinados intactos. Não ativar workflow de publicação nesta branch. Qualquer candidato executável precisa de testes isolados e processo de assinatura/publicação separado.
+
+Pendências da fase anterior: remoção da regra temporária no ambiente publication-test não confirmada; riscos físicos de gravação/ativação OTA documentados; manifesto vigente expira em 11/01/2027 21h de Brasília. Nenhuma alteração operacional nesta auditoria.
