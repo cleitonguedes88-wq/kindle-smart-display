@@ -1,0 +1,30 @@
+name: KSD - Experimento 5A (sem publicacao)
+on:
+  push:
+    branches: [feature/ksd-fase-5a]
+permissions: {}
+jobs:
+  experiment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Obter commit exato
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Instalar LuaJIT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
+      - name: Verificar sintaxe e executar funcoes isoladas
+        run: |
+          luajit -e 'assert(loadfile("experiments/5a/ksd-main.lua"))'
+          luajit experiments/5a/test.lua
+      - name: Conferir pacote estavel intacto
+        run: |
+          set -eu
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 34e96bf3df7064215f7a9c6e8ded583d040bef12
+          git diff --exit-code FETCH_HEAD HEAD -- ksd-main.lua ksd-manifest.txt ksd-manifest.sig ksd_public.pem

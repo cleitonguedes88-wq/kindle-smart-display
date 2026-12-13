@@ -1,0 +1,2389 @@
+-- Kindle Smart Display — experimento 5A (NAO PUBLICAR; base V1.3.0).
+-- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
+-- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
+-- Preserves KOReader's localized date, Kindle power management, battery
+-- warning, and UIManager refresh lifecycle; changes the clock presentation.
+
+local _ = require("gettext")
+local Blitbuffer = require("ffi/blitbuffer")
+local CenterContainer = require("ui/widget/container/centercontainer")
+local Device = require("device")
+local DataStorage = require("datastorage")
+local LuaSettings = require("luasettings")
+local Dispatcher = require("dispatcher")
+local Font = require("ui/font")
+local FrameContainer = require("ui/widget/container/framecontainer")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local HorizontalGroup = require("ui/widget/horizontalgroup")
+local HorizontalSpan = require("ui/widget/horizontalspan")
+local Input = Device.input
+local InputContainer = require("ui/widget/container/inputcontainer")
+local InfoMessage = require("ui/widget/infomessage")
+local LineWidget = require("ui/widget/linewidget")
+local logger = require("logger")
+local Notification = require("ui/widget/notification")
+local OverlapGroup = require("ui/widget/overlapgroup")
+local PluginShare = require("pluginshare")
+local Screen = Device.screen
+local ffiUtil = require("ffi/util")
+local T = ffiUtil.template
+local TextWidget = require("ui/widget/textwidget")
+local Widget = require("ui/widget/widget")
+local UIManager = require("ui/uimanager")
+local VerticalGroup = require("ui/widget/verticalgroup")
+local VerticalSpan = require("ui/widget/verticalspan")
+
+local BATTERY_CHECK_INTERVAL = 2 * 3600 -- 2 hours
+
+
+-- City-level forecast; change these three values together for another city.
+local WEATHER_CITY = "São Paulo"
+local WEATHER_LAT = "-23.55"
+local WEATHER_LON = "-46.63"
+local WEATHER_INTERVAL = 30 * 60
+local WEATHER_RETRY = 5 * 60
+local WEATHER_URL = "https://api.open-meteo.com/v1/forecast?latitude=" .. WEATHER_LAT
+    .. "&longitude=" .. WEATHER_LON
+    .. "&current=temperature_2m,weather_code,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_direction_10m,is_day"
+    .. "&hourly=temperature_2m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max,weather_code,precipitation_probability_max&timezone=America%2FSao_Paulo&forecast_days=7"
+
+local function weatherDescription(code)
+    if code == 0 then return "Céu limpo" end
+    if code == 1 or code == 2 then return "Parcialmente nublado" end
+    if code == 3 then return "Nublado" end
+    if code == 45 or code == 48 then return "Nevoeiro" end
+    if code >= 51 and code <= 57 then return "Garoa" end
+    if code >= 61 and code <= 67 then return "Chuva" end
+    if code >= 71 and code <= 77 then return "Neve" end
+    if code >= 80 and code <= 82 then return "Pancadas de chuva" end
+    if code == 85 or code == 86 then return "Pancadas de neve" end
+    if code >= 95 and code <= 99 then return "Trovoadas" end
+    return "Condição indefinida"
+end
+
+local ICONS = {
+    power = {15,2,2,15,3,2,15,4,2,15,5,2,7,6,3,15,6,2,22,6,3,6,7,3,15,7,2,23,7,3,5,8,3,15,8,2,24,8,3,5,9,2,15,9,2,25,9,2,4,10,2,15,10,2,26,10,2,3,11,3,15,11,2,26,11,3,3,12,2,15,12,2,27,12,2,3,13,2,15,13,2,27,13,2,2,14,3,15,14,2,27,14,2,2,15,2,15,15,2,27,15,3,2,16,2,15,16,2,28,16,2,2,17,2,28,17,2,2,18,2,27,18,3,3,19,2,27,19,2,3,20,2,27,20,2,3,21,2,27,21,2,3,22,3,26,22,3,4,23,2,26,23,2,5,24,2,25,24,2,5,25,3,24,25,3,6,26,3,23,26,3,7,27,4,21,27,4,9,28,6,17,28,6,10,29,12,14,30,4},
+    strip = {13,2,7,9,3,15,7,4,7,19,4,7,6,5,4,23,5,4,5,6,3,25,6,3,5,7,2,26,7,3,4,8,3,27,8,2,4,9,3,27,9,2,4,10,4,26,10,3,4,11,5,24,11,5,4,12,8,21,12,8,4,13,2,8,13,17,27,13,2,4,14,2,12,14,10,27,14,2,4,15,2,17,15,3,27,15,2,4,16,2,15,16,4,27,16,2,5,17,1,13,17,5,23,17,6,8,18,8,23,18,6,3,19,10,19,19,3,26,19,3,2,20,7,19,20,3,25,20,3,2,21,2,13,21,3,24,21,3,2,22,2,6,22,4,13,22,3,22,22,4,2,23,2,7,23,3,20,23,5,2,24,2,17,24,6,2,25,2,13,25,8,2,26,2,7,26,11,2,27,12,3,28,5},
+    lotus = {15,2,2,14,3,4,14,4,4,13,5,2,17,5,2,12,6,3,17,6,3,11,7,3,18,7,3,11,8,2,19,8,2,3,9,3,10,9,3,19,9,3,26,9,3,2,10,6,10,10,2,20,10,2,24,10,6,2,11,2,5,11,7,20,11,7,28,11,2,2,12,2,8,12,3,21,12,3,28,12,2,2,13,2,9,13,3,20,13,3,28,13,2,2,14,2,9,14,4,19,14,4,28,14,2,2,15,2,9,15,5,18,15,5,28,15,2,2,16,3,9,16,2,12,16,2,18,16,2,21,16,2,27,16,3,3,17,2,9,17,2,12,17,3,17,17,3,21,17,2,27,17,2,3,18,2,9,18,2,13,18,2,17,18,2,21,18,2,27,18,2,4,19,2,10,19,2,13,19,6,20,19,2,26,19,2,4,20,3,10,20,2,14,20,4,20,20,2,25,20,3,5,21,3,10,21,3,14,21,4,19,21,3,24,21,3,6,22,3,11,22,10,23,22,3,7,23,4,12,23,8,21,23,4,8,24,16,10,25,12,13,26,6},
+    book = {3,4,8,21,4,8,1,5,13,18,5,13,1,6,2,10,6,5,17,6,5,29,6,2,1,7,2,13,7,6,29,7,2,1,8,2,15,8,2,29,8,2,1,9,2,15,9,2,29,9,2,1,10,2,15,10,2,29,10,2,1,11,2,15,11,2,29,11,2,1,12,2,15,12,2,29,12,2,1,13,2,15,13,2,29,13,2,1,14,2,15,14,2,29,14,2,1,15,2,15,15,2,29,15,2,1,16,2,15,16,2,29,16,2,1,17,2,15,17,2,29,17,2,1,18,2,15,18,2,29,18,2,1,19,2,15,19,2,29,19,2,1,20,2,15,20,2,29,20,2,1,21,2,15,21,2,29,21,2,1,22,2,15,22,2,29,22,2,1,23,2,15,23,2,29,23,2,1,24,10,15,24,2,21,24,10,1,25,12,15,25,2,19,25,12,1,26,3,10,26,12,28,26,3,12,27,8,14,28,4,15,29,2},
+    film = {22,0,6,17,1,11,10,2,13,26,2,2,6,3,11,19,3,3,26,3,3,2,4,10,20,4,3,27,4,2,1,5,6,10,5,3,21,5,2,27,5,2,1,6,2,11,6,2,21,6,9,1,7,3,12,7,2,18,7,11,2,8,2,12,8,13,2,9,2,7,9,12,2,10,26,2,11,27,2,12,3,27,12,3,2,13,2,28,13,2,2,14,2,12,14,1,28,14,2,2,15,2,12,15,3,28,15,2,2,16,2,12,16,5,28,16,2,2,17,2,12,17,6,28,17,2,2,18,2,12,18,2,16,18,4,28,18,2,2,19,2,12,19,2,18,19,3,28,19,2,2,20,2,12,20,2,18,20,3,28,20,2,2,21,2,12,21,2,16,21,4,28,21,2,2,22,2,12,22,6,28,22,2,2,23,2,12,23,5,28,23,2,2,24,2,12,24,3,28,24,2,2,25,2,12,25,1,28,25,2,2,26,2,28,26,2,2,27,3,27,27,3,3,28,26,4,29,24},
+    moon = {12,2,8,10,3,9,9,4,4,17,4,2,8,5,3,16,5,2,7,6,3,16,6,2,6,7,2,16,7,2,5,8,3,16,8,2,5,9,2,16,9,2,4,10,2,16,10,2,4,11,2,16,11,2,3,12,3,16,12,2,3,13,2,16,13,3,3,14,2,17,14,2,3,15,2,17,15,3,3,16,2,18,16,2,3,17,2,18,17,3,3,18,2,19,18,3,4,19,2,20,19,4,4,20,2,22,20,4,4,21,3,23,21,7,5,22,2,26,22,4,5,23,3,27,23,3,6,24,3,26,24,3,7,25,3,25,25,3,8,26,3,24,26,3,9,27,4,22,27,4,10,28,14,13,29,9},
+    pin = {14,0,4,11,1,10,9,2,6,17,2,6,8,3,3,21,3,3,7,4,3,22,4,3,6,5,3,23,5,3,5,6,3,24,6,3,5,7,2,25,7,2,4,8,3,15,8,2,25,8,3,4,9,2,13,9,6,26,9,2,4,10,2,12,10,3,17,10,3,26,10,2,4,11,2,12,11,2,18,11,2,26,11,2,4,12,2,12,12,2,18,12,2,26,12,2,4,13,2,12,13,2,18,13,2,26,13,2,4,14,2,12,14,3,17,14,3,26,14,2,4,15,3,13,15,6,25,15,3,5,16,2,14,16,4,25,16,2,5,17,3,24,17,3,6,18,3,23,18,3,7,19,2,23,19,2,8,20,2,22,20,2,8,21,3,21,21,3,9,22,3,20,22,3,10,23,3,19,23,3,11,24,3,18,24,3,12,25,2,18,25,2,13,26,2,17,26,2,13,27,6,14,28,4,15,29,2},
+    drop = {15,2,2,14,3,4,14,4,4,13,5,6,13,6,2,17,6,2,12,7,2,18,7,2,11,8,3,18,8,3,11,9,2,19,9,2,10,10,2,20,10,2,9,11,3,20,11,3,8,12,3,21,12,3,8,13,2,22,13,2,7,14,3,22,14,3,6,15,3,23,15,3,6,16,2,24,16,2,5,17,3,24,17,3,5,18,2,25,18,2,5,19,2,25,19,2,4,20,2,26,20,2,4,21,2,26,21,2,4,22,2,26,22,2,4,23,3,25,23,3,5,24,2,25,24,2,5,25,2,25,25,2,5,26,3,24,26,2,6,27,3,23,27,3,7,28,3,22,28,3,8,29,3,21,29,3,9,30,4,19,30,4,10,31,12},
+    wind = {22,2,4,22,3,5,25,4,3,26,5,2,26,6,2,26,7,2,25,8,2,22,9,5,1,10,25,2,11,21,1,16,28,2,17,29,29,18,2,29,19,3,30,20,2,30,21,2,1,22,15,29,22,2,2,23,14,28,23,3,25,24,5,26,25,2},
+    thermo = {14,1,4,12,2,8,12,3,2,18,3,2,11,4,2,19,4,2,11,5,2,19,5,2,11,6,2,19,6,2,11,7,2,19,7,2,11,8,2,19,8,2,11,9,2,15,9,2,19,9,2,11,10,2,15,10,2,19,10,2,11,11,2,15,11,2,19,11,2,11,12,2,15,12,2,19,12,2,11,13,2,15,13,2,19,13,2,11,14,2,15,14,2,19,14,2,11,15,2,15,15,2,19,15,2,11,16,2,15,16,2,19,16,2,11,17,2,15,17,2,19,17,2,11,18,2,15,18,2,19,18,2,10,19,3,15,19,2,19,19,3,9,20,2,15,20,2,21,20,2,8,21,3,14,21,4,21,21,3,8,22,2,13,22,6,22,22,2,8,23,2,13,23,6,22,23,2,8,24,2,13,24,6,22,24,2,8,25,2,13,25,6,22,25,2,8,26,2,14,26,4,22,26,2,8,27,2,22,27,2,8,28,3,21,28,3,9,29,3,20,29,3,10,30,3,19,30,3,11,31,10},
+    wifi = {11,3,10,8,4,16,6,5,5,21,5,5,5,6,4,23,6,4,3,7,4,25,7,4,2,8,4,27,8,3,1,9,3,28,9,3,1,10,2,13,10,6,29,10,2,10,11,12,9,12,4,19,12,4,7,13,4,21,13,4,6,14,3,23,14,3,6,15,2,24,15,2,14,18,4,12,19,8,11,20,3,18,20,3,10,21,3,19,21,3,15,24,2,14,25,4,14,26,4,14,27,4,15,28,2},
+    leaf = {20,2,8,16,3,13,13,4,8,27,4,2,11,5,5,27,5,2,10,6,4,27,6,2,9,7,3,27,7,2,8,8,3,27,8,2,7,9,3,20,9,2,27,9,2,6,10,3,19,10,3,27,10,2,6,11,2,19,11,2,27,11,2,6,12,2,18,12,2,27,12,2,5,13,2,17,13,2,26,13,2,5,14,2,16,14,3,26,14,2,5,15,2,15,15,3,26,15,2,5,16,2,14,16,3,25,16,3,5,17,2,13,17,3,25,17,2,5,18,2,12,18,3,24,18,3,5,19,3,11,19,3,24,19,2,6,20,2,10,20,3,23,20,3,6,21,2,9,21,3,22,21,3,7,22,4,21,22,3,7,23,3,20,23,3,6,24,6,19,24,3,5,25,3,9,25,12,5,26,2,11,26,8,4,27,2,3,28,3,2,29,3},
+    clock = {11,2,10,9,3,14,7,4,5,20,4,5,6,5,4,22,5,4,5,6,3,24,6,3,4,7,3,15,7,2,25,7,3,4,8,2,15,8,2,26,8,2,3,9,3,15,9,2,26,9,3,3,10,2,15,10,2,27,10,2,2,11,3,15,11,2,27,11,3,2,12,2,15,12,2,28,12,2,2,13,2,15,13,2,28,13,2,2,14,2,15,14,2,28,14,2,2,15,2,15,15,2,28,15,2,2,16,2,15,16,4,28,16,2,2,17,2,17,17,4,28,17,2,2,18,2,18,18,5,28,18,2,2,19,2,20,19,4,28,19,2,2,20,3,22,20,2,27,20,3,3,21,2,27,21,2,3,22,3,26,22,3,4,23,2,26,23,2,4,24,3,25,24,3,5,25,3,24,25,3,6,26,4,22,26,4,7,27,5,20,27,5,9,28,14,11,29,10},
+    alert = {15,2,2,14,3,4,14,4,4,13,5,6,13,6,2,17,6,2,12,7,3,17,7,3,12,8,2,18,8,2,11,9,2,19,9,2,10,10,3,15,10,2,19,10,3,10,11,2,15,11,2,20,11,2,9,12,3,15,12,2,20,12,3,9,13,2,15,13,2,21,13,2,8,14,3,15,14,2,21,14,3,8,15,2,15,15,2,22,15,2,7,16,3,15,16,2,22,16,3,7,17,2,15,17,2,23,17,2,6,18,2,15,18,2,24,18,2,6,19,2,15,19,2,24,19,2,5,20,2,25,20,2,4,21,3,15,21,2,25,21,3,4,22,2,14,22,4,26,22,2,3,23,3,14,23,4,26,23,3,3,24,2,14,24,4,27,24,2,2,25,3,27,25,3,2,26,2,28,26,2,1,27,30,1,28,30},
+    gear = {11,1,10,11,2,10,10,3,3,19,3,3,10,4,2,20,4,2,10,5,2,20,5,2,8,6,4,20,6,4,6,7,5,21,7,5,5,8,4,23,8,4,4,9,3,25,9,3,3,10,3,13,10,6,26,10,3,2,11,3,11,11,10,27,11,3,1,12,3,11,12,2,19,12,2,28,12,3,1,13,2,10,13,2,20,13,2,29,13,2,1,14,2,10,14,2,20,14,2,29,14,2,1,15,2,10,15,2,20,15,2,29,15,2,1,16,2,10,16,2,20,16,2,29,16,2,1,17,2,10,17,2,20,17,2,29,17,2,1,18,2,10,18,2,20,18,2,29,18,2,1,19,3,11,19,2,19,19,2,28,19,3,2,20,3,11,20,10,27,20,3,3,21,3,13,21,6,26,21,3,4,22,3,25,22,3,5,23,4,23,23,4,6,24,5,21,24,5,8,25,4,20,25,4,10,26,2,20,26,2,10,27,2,20,27,2,10,28,3,19,28,3,11,29,10,11,30,10},
+    sun = {14,1,2,14,2,2,14,3,2,5,4,1,14,4,2,4,5,3,24,5,1,5,6,3,23,6,3,6,7,1,13,7,5,22,7,3,11,8,9,23,8,1,10,9,3,18,9,3,9,10,2,20,10,2,8,11,2,21,11,2,8,12,2,21,12,2,7,13,2,22,13,2,1,14,4,7,14,2,22,14,2,1,15,4,7,15,2,22,15,2,26,15,4,7,16,2,22,16,2,26,16,4,7,17,2,22,17,2,8,18,2,21,18,2,8,19,2,21,19,2,9,20,2,20,20,2,10,21,3,18,21,3,7,22,1,11,22,9,6,23,3,13,23,5,24,23,1,5,24,3,23,24,3,6,25,1,24,25,3,15,26,2,25,26,1,15,27,2,15,28,2,15,29,2},
+    partly = {19,0,2,12,1,1,19,1,2,11,2,3,19,2,2,27,2,1,12,3,3,26,3,3,13,4,1,25,4,3,18,5,5,26,5,1,17,6,7,16,7,3,22,7,3,15,8,3,23,8,3,9,9,4,15,9,2,24,9,2,9,10,4,15,10,2,24,10,2,28,10,4,12,11,6,24,11,2,28,11,4,11,12,8,23,12,3,10,13,3,17,13,3,22,13,3,9,14,2,19,14,5,8,15,2,20,15,3,8,16,2,20,16,6,27,16,1,7,17,2,21,17,8,6,18,3,21,18,1,25,18,5,5,19,4,27,19,2,4,20,3,28,20,2,3,21,3,28,21,2,3,22,2,28,22,2,3,23,2,28,23,2,3,24,2,28,24,2,3,25,3,27,25,3,4,26,3,26,26,3,5,27,23,6,28,21},
+    cloud = {12,8,6,11,9,8,10,10,3,17,10,3,9,11,2,19,11,2,8,12,2,20,12,2,8,13,2,20,13,6,7,14,2,21,14,7,6,15,3,21,15,1,25,15,4,5,16,4,27,16,2,4,17,3,28,17,2,3,18,3,28,18,2,3,19,2,28,19,2,3,20,2,28,20,2,3,21,2,28,21,2,3,22,3,27,22,3,4,23,3,26,23,3,5,24,23,6,25,21},
+    fog = {12,4,6,11,5,8,10,6,3,17,6,3,9,7,2,19,7,2,8,8,2,20,8,2,8,9,2,20,9,6,7,10,2,21,10,7,6,11,3,21,11,1,25,11,4,5,12,4,27,12,2,4,13,3,28,13,2,3,14,3,28,14,2,3,15,2,28,15,2,3,16,2,28,16,2,3,17,2,28,17,2,3,18,3,27,18,3,4,19,3,26,19,3,5,20,23,6,21,21,5,25,23,5,26,23,5,29,23,5,30,23},
+    rain = {12,4,6,11,5,8,10,6,3,17,6,3,9,7,2,19,7,2,8,8,2,20,8,2,8,9,2,20,9,6,7,10,2,21,10,7,6,11,3,21,11,1,25,11,4,5,12,4,27,12,2,4,13,3,28,13,2,3,14,3,28,14,2,3,15,2,28,15,2,3,16,2,28,16,2,3,17,2,28,17,2,3,18,3,27,18,3,4,19,3,26,19,3,5,20,23,6,21,21,8,23,1,16,23,1,24,23,1,7,24,3,15,24,3,23,24,3,7,25,2,15,25,2,23,25,2,6,26,3,14,26,3,22,26,3,6,27,2,14,27,2,22,27,2,5,28,3,13,28,3,21,28,3,6,29,1,14,29,1,22,29,1},
+    snow = {12,4,6,11,5,8,10,6,3,17,6,3,9,7,2,19,7,2,8,8,2,20,8,2,8,9,2,20,9,6,7,10,2,21,10,7,6,11,3,21,11,1,25,11,4,5,12,4,27,12,2,4,13,3,28,13,2,3,14,3,28,14,2,3,15,2,28,15,2,3,16,2,28,16,2,3,17,2,28,17,2,3,18,3,27,18,3,4,19,3,26,19,3,5,20,23,6,21,21,8,24,1,16,24,1,24,24,1,8,25,1,16,25,1,24,25,1,6,26,5,14,26,5,22,26,5,8,27,1,16,27,1,24,27,1,8,28,1,16,28,1,24,28,1},
+    storm = {12,4,6,11,5,8,10,6,3,17,6,3,9,7,2,19,7,2,8,8,2,20,8,2,8,9,2,20,9,6,7,10,2,21,10,7,6,11,3,21,11,1,25,11,4,5,12,4,27,12,2,4,13,3,28,13,2,3,14,3,28,14,2,3,15,2,28,15,2,3,16,2,28,16,2,3,17,2,28,17,2,3,18,3,27,18,3,4,19,3,26,19,3,5,20,23,6,21,21,15,22,4,15,23,9,14,24,9,13,25,9,12,26,9,16,27,3,16,28,2,15,29,2,15,30,1,14,31,1},
+    unknown = {13,3,6,10,4,12,9,5,4,19,5,4,7,6,3,22,6,3,6,7,3,14,7,5,23,7,3,6,8,2,13,8,7,24,8,2,5,9,2,12,9,2,19,9,2,25,9,2,4,10,2,11,10,2,20,10,2,26,10,2,4,11,2,10,11,2,21,11,2,26,11,2,4,12,2,10,12,2,21,12,2,26,12,2,3,13,2,10,13,2,21,13,2,27,13,2,3,14,2,21,14,2,27,14,2,3,15,2,21,15,2,27,15,2,3,16,2,20,16,2,27,16,2,3,17,2,19,17,2,27,17,2,3,18,2,16,18,2,19,18,1,27,18,2,4,19,2,16,19,2,26,19,2,4,20,2,16,20,2,26,20,2,4,21,2,16,21,2,26,21,2,5,22,2,16,22,2,25,22,2,6,23,2,24,23,2,6,24,3,23,24,3,7,25,3,15,25,3,22,25,3,9,26,4,15,26,3,19,26,4,10,27,12,13,28,6},
+    calendar = {9,2,1,22,2,1,8,3,3,21,3,3,8,4,3,21,4,3,5,5,22,4,6,24,3,7,2,8,7,3,21,7,3,27,7,2,3,8,2,8,8,3,21,8,3,27,8,2,3,9,2,9,9,1,22,9,1,27,9,2,3,10,2,27,10,2,3,11,2,27,11,2,3,12,26,3,13,26,3,14,2,27,14,2,3,15,2,27,15,2,3,16,2,27,16,2,3,17,2,9,17,3,15,17,3,21,17,3,27,17,2,3,18,2,9,18,3,15,18,3,21,18,3,27,18,2,3,19,2,9,19,3,15,19,3,21,19,3,27,19,2,3,20,2,27,20,2,3,21,2,27,21,2,3,22,2,27,22,2,3,23,2,9,23,3,15,23,3,21,23,3,27,23,2,3,24,2,9,24,3,15,24,3,21,24,3,27,24,2,3,25,2,9,25,3,15,25,3,21,25,3,27,25,2,3,26,2,27,26,2,3,27,2,27,27,2,4,28,24,5,29,22},
+    holiday = {9,2,1,22,2,1,8,3,3,21,3,3,8,4,3,21,4,3,5,5,22,4,6,24,3,7,2,8,7,3,21,7,3,27,7,2,3,8,2,8,8,3,21,8,3,27,8,2,3,9,2,9,9,1,22,9,1,27,9,2,3,10,2,27,10,2,3,11,2,27,11,2,3,12,26,3,13,26,3,14,2,27,14,2,3,15,2,16,15,1,27,15,2,3,16,2,16,16,1,27,16,2,3,17,2,15,17,3,27,17,2,3,18,2,15,18,3,27,18,2,3,19,2,10,19,13,27,19,2,3,20,2,11,20,11,27,20,2,3,21,2,13,21,7,27,21,2,3,22,2,14,22,5,27,22,2,3,23,2,14,23,5,27,23,2,3,24,2,13,24,7,27,24,2,3,25,2,13,25,2,18,25,2,27,25,2,3,26,2,12,26,1,20,26,1,27,26,2,3,27,2,27,27,2,4,28,24,5,29,22},
+}
+
+local function weatherIcon(code)
+    if code == 0 then return "sun" end
+    if code == 1 or code == 2 then return "partly" end
+    if code == 3 then return "cloud" end
+    if code == 45 or code == 48 then return "fog" end
+    if code and code >= 95 then return "storm" end
+    if code and ((code >= 71 and code <= 77) or code == 85 or code == 86) then return "snow" end
+    if code and code >= 51 and code <= 82 then return "rain" end
+    return "unknown"
+end
+
+-- National holiday calendar, following the federal calendar convention.
+-- Carnival and Corpus Christi are not treated as national holidays.
+local HOLIDAYS = {
+    ["01-01"] = "Confraternização Universal",
+    ["04-21"] = "Tiradentes",
+    ["05-01"] = "Dia do Trabalho",
+    ["09-07"] = "Independência do Brasil",
+    ["10-12"] = "Nossa Senhora Aparecida",
+    ["11-02"] = "Finados",
+    ["11-15"] = "Proclamação da República",
+    ["11-20"] = "Consciência Negra",
+    ["12-25"] = "Natal",
+}
+local WEEKDAYS = {"domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"}
+local MONTHS = {"janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"}
+local function holidayName(now)
+    local fixed = HOLIDAYS[string.format("%02d-%02d", now.month, now.day)]
+    if fixed then return fixed end
+    -- Gregorian Easter (Meeus/Jones/Butcher); normalize the Friday date with os.time.
+    local y, f = now.year, math.floor
+    local a, b, c = y % 19, f(y/100), y % 100
+    local d, e = f(b/4), b % 4
+    local h = (19*a+b-d-f((b-f((b+8)/25)+1)/3)+15) % 30
+    local l = (32+2*e+2*f(c/4)-h-c%4) % 7
+    local m = f((a+11*h+22*l)/451)
+    local n = h+l-7*m+114
+    local friday = os.date("*t", os.time{year=y, month=f(n/31), day=n%31+1-2, hour=12})
+    if now.month == friday.month and now.day == friday.day then return "Paixão de Cristo" end
+end
+
+-- Paint both bands with the same fixed icon and separator columns.
+-- Center each text line inside the shared text column, independently of its length.
+local InfoBand = Widget:extend{}
+function InfoBand:setText(text)
+    local first, second = text:match("^([^\n]*)\n(.*)$")
+    self.text_widget:setText(first or text)
+    self.has_second = second ~= nil and second ~= ""
+    self.second_widget:setText(self.has_second and second or " ")
+end
+
+function InfoBand:paintTo(bb, x, y)
+    local ts = self.text_widget:getSize()
+    local bs = self.has_second and self.second_widget:getSize() or {w=0,h=0}
+    local line_gap = self.has_second and self.line_gap or 0
+    local text_width = self.text_column_width
+    local text_height = ts.h + line_gap + bs.h
+    local sz, gap = self.icon_size, self.gap
+    local stroke = math.max(1, math.floor(sz/20))
+    local total = sz + gap*2 + stroke + text_width
+    local left = x + math.floor((self.dimen.w-total)/2)
+    local top = y + math.floor((self.dimen.h-sz)/2)
+    bb:paintRect(x, y, self.dimen.w, self.dimen.h, Blitbuffer.COLOR_WHITE)
+    local rows = ICONS[self.icon] or ICONS.unknown
+    for i=1,#rows,3 do
+        local x0 = math.floor(rows[i]*sz/32)
+        local x1 = math.floor((rows[i]+rows[i+2])*sz/32)
+        local y0 = math.floor(rows[i+1]*sz/32)
+        local y1 = math.floor((rows[i+1]+1)*sz/32)
+        if x1>x0 and y1>y0 then
+            bb:paintRect(left+x0,top+y0,x1-x0,y1-y0,Blitbuffer.COLOR_BLACK)
+        end
+    end
+    local separator_height = math.max(sz, text_height)
+    bb:paintRect(left+sz+gap,y+math.floor((self.dimen.h-separator_height)/2),stroke,separator_height,Blitbuffer.COLOR_BLACK)
+    local text_left = left+sz+gap*2+stroke
+    local text_top = y+math.floor((self.dimen.h-text_height)/2)
+    self.text_widget:paintTo(bb,text_left+math.floor((text_width-ts.w)/2),text_top)
+    if self.has_second then
+        self.second_widget:paintTo(bb,text_left+math.floor((text_width-bs.w)/2),text_top+ts.h+line_gap)
+    end
+end
+
+-- Executed only in a child process, not in the clock's UI loop.
+local function fetchWeather()
+    local https = require("ssl.https")
+    local socketutil = require("socketutil")
+    local JSON = require("json")
+    local chunks, total, rejected = {}, 0, false
+    socketutil:set_timeout(5, 12)
+    local ok, result, status = pcall(https.request, {
+        url = WEATHER_URL,
+        method = "GET",
+        sink = function(chunk, err)
+            if err then rejected = true; return nil, err end
+            if chunk then
+                total = total + #chunk
+                if total > 256 * 1024 then
+                    rejected = true
+                    return nil, "weather response too large"
+                end
+                chunks[#chunks+1] = chunk
+            end
+            return 1
+        end,
+    })
+    socketutil:reset_timeout()
+    if not ok or not result or rejected or tonumber(status) ~= 200 then return nil end
+    local result = JSON.decode(table.concat(chunks), JSON.decode.simple)
+    if type(result) ~= "table" then return nil end
+    local current, daily = result.current, result.daily
+    if type(current) ~= "table" or type(daily) ~= "table"
+        or type(daily.temperature_2m_min) ~= "table"
+        or type(daily.temperature_2m_max) ~= "table" then return nil end
+    local temp = tonumber(current.temperature_2m)
+    local code = tonumber(current.weather_code)
+    local low = tonumber(daily.temperature_2m_min[1])
+    local high = tonumber(daily.temperature_2m_max[1])
+    if not (temp and code and low and high) then return nil end
+    local lines = {string.format("%d\t%s %.0f°C | %s | Mín %.0f°C Máx %.0f°C",
+        code, WEATHER_CITY, temp, weatherDescription(code), low, high)}
+    local function num(v) return tonumber(v) and tostring(math.floor(tonumber(v)+0.5)) or "?" end
+    lines[#lines+1] = table.concat({"C",num(temp),num(code),num(low),num(high),num(current.apparent_temperature),num(current.relative_humidity_2m),num(current.wind_speed_10m),num(current.wind_direction_10m),num(current.is_day)}, "|")
+    local hourly = result.hourly or {}
+    for i=1,math.min(24,#(hourly.time or {})) do
+        lines[#lines+1]=table.concat({"H",hourly.time[i],num((hourly.temperature_2m or {})[i]),num((hourly.weather_code or {})[i]),num((hourly.is_day or {})[i])},"|")
+    end
+    for i=1,math.min(7,#(daily.time or {})) do
+        lines[#lines+1]=table.concat({"D",daily.time[i],num(daily.temperature_2m_min[i]),num(daily.temperature_2m_max[i]),num((daily.weather_code or {})[i]),num((daily.precipitation_probability_max or {})[i])},"|")
+    end
+    return table.concat(lines,"\n")
+end
+
+-- INMET experimental JSON endpoint. The dates are calendar dates and the
+-- separate hours are interpreted in Sao Paulo local time, like the forecast.
+local ALERT_URL = "https://apiprevmet3.inmet.gov.br/avisos/ativos"
+local ALERT_IBGE = "3550308"
+local function alertTime(date, hour)
+    local y,m,d = tostring(date or ""):match("^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+    local h,n = tostring(hour or ""):match("^(%d%d?):(%d%d)")
+    if not (y and h) or tonumber(h)>23 or tonumber(n)>59 or tonumber(m)<1 or tonumber(m)>12 or tonumber(d)<1 or tonumber(d)>31 then return nil end
+    return string.format("%s%s%s%02d%s",y,m,d,tonumber(h),n)
+end
+local function localAlertMatch(v)
+    if type(v)=="table" then
+        for _,item in pairs(v) do if localAlertMatch(item) then return true end end
+    elseif type(v)=="string" or type(v)=="number" then
+        for code in tostring(v):gmatch("%d+") do if code==ALERT_IBGE then return true end end
+    end
+    return false
+end
+local function alertText(v,limit)
+    if type(v)=="table" then
+        local t={} for _,item in ipairs(v) do if type(item)=="string" then t[#t+1]=item end end
+        v=table.concat(t,"; ")
+    end
+    if type(v)~="string" then return "" end
+    v=v:gsub("[%c]"," "):gsub("%s+"," ")
+    if #v>limit then
+        local i=limit
+        while i>1 and v:byte(i+1)>=128 and v:byte(i+1)<192 do i=i-1 end
+        v=v:sub(1,i).."..."
+    end
+    return v
+end
+local function alertRank(v)
+    v=v:lower()
+    if v:find("grande perigo",1,true) then return 3 end
+    if v:find("potencial",1,true) then return 1 end
+    if v:find("perigo",1,true) then return 2 end
+    return 0
+end
+local function parseINMET(body,now)
+    if type(body)~="table" or type(body.hoje)~="table" or type(body.futuro)~="table" then return nil end
+    local latest={}
+    for _,block in ipairs({body.hoje,body.futuro}) do
+        for _,a in ipairs(block) do
+            if type(a)~="table" then return nil end
+            local id=a.id_aviso or a.id
+            if id==nil then return nil end
+            id=tostring(id)
+            if not latest[id] or (tonumber(a.id_sequencia) or 0)>=(tonumber(latest[id].id_sequencia) or 0) then latest[id]=a end
+        end
+    end
+    local found={}
+    for _,a in pairs(latest) do
+        if a.geocodes==nil and a.municipios==nil then return nil end
+        if localAlertMatch(a.geocodes) or localAlertMatch(a.municipios) then
+            if not (a.encerrado==true or a.encerrado==1 or a.encerrado=="1" or a.encerrado=="true") then
+                local first,last=alertTime(a.data_inicio,a.hora_inicio),alertTime(a.data_fim,a.hora_fim)
+                if not first or not last or first>=last then return nil end
+                if first<=now and now<last then
+                    local event,level=alertText(a.descricao,120),alertText(a.severidade,80)
+                    if event=="" or level=="" then return nil end
+                    found[#found+1]={first,last,event,level,alertText(a.riscos,430),alertText(a.instrucoes,550)}
+                end
+            end
+        end
+    end
+    table.sort(found,function(a,b) local ar,br=alertRank(a[4]),alertRank(b[4]); if ar~=br then return ar>br end; return a[2]<b[2] end)
+    local lines={"OK\t"..#found}
+    for i=1,math.min(3,#found) do lines[#lines+1]=table.concat(found[i],"\t") end
+    return table.concat(lines,"\n")
+end
+local function fetchAlerts()
+    local https=require("ssl.https")
+    local socketutil=require("socketutil")
+    local JSON=require("json")
+    local chunks,total={},0
+    socketutil:set_timeout(5,12)
+    local ok,_,status=pcall(https.request,{url=ALERT_URL,method="GET",headers={["user-agent"]="KindleSmartDisplay/1.0",["accept"]="application/json"},sink=function(chunk,err)
+        if chunk then total=total+#chunk; if total>4*1024*1024 then return nil,"response too large" end; chunks[#chunks+1]=chunk end
+        return 1
+    end})
+    socketutil:reset_timeout()
+    if not ok or tonumber(status)~=200 then return nil end
+    return parseINMET(JSON.decode(table.concat(chunks),JSON.decode.simple),os.date("%Y%m%d%H%M"))
+end
+
+local DigitalClock = InputContainer:new{
+    name = "DigitalClock",
+    is_doc_only = false,
+    dimen = Screen:getSize(),
+}
+
+-- One startup decision per KOReader Lua session, not per reader/file-browser instance.
+local startup_decided = false
+
+function DigitalClock:_scheduleStartup()
+    if startup_decided then return end
+    UIManager:nextTick(function()
+        if startup_decided or self.panel_open then return end
+        -- Only open from the current, visible host; do not cover startup dialogs.
+        if not self.ui or not UIManager:isWidgetShown(self.ui) then return end
+        startup_decided = true
+        if UIManager:getTopmostVisibleWidget() ~= self.ui then return end
+        self:_loadPanelPreferences()
+        if not self.persistence or not self.preview.startup then return end
+        local size = Screen:getSize()
+        -- Preserve the approved landscape requirement rather than rotating a book.
+        if size.w <= size.h then
+            logger.info("Kindle Smart Display: automatic startup skipped in portrait")
+            return
+        end
+        self:showClock()
+    end)
+end
+
+function DigitalClock:onDispatcherRegisterActions()
+    Dispatcher:registerAction("digital_clock", {
+        category = "none",
+        event = "ShowDigitalClock",
+        title = _("Digital clock"),
+        general = true,
+    })
+end
+
+function DigitalClock:init()
+    self:onDispatcherRegisterActions()
+    self.ui.menu:registerToMainMenu(self)
+    if Device:hasKeys() then
+        self.key_events.AnyKeyPressed = { { Input.group.Any } }
+    end
+    if Device:isTouchDevice() then
+        self.ges_events.TapClose = {
+            GestureRange:new{
+                ges = "tap",
+                range = Geom:new{
+                    x = 0,
+                    y = 0,
+                    w = Screen:getWidth(),
+                    h = Screen:getHeight(),
+                }
+            }
+        }
+    end
+    self:_scheduleStartup()
+end
+
+function DigitalClock:_getDateString()
+    local now = os.date("*t")
+    local holiday = holidayName(now)
+    local text = string.format("%s, %d de %s de %d", WEEKDAYS[now.wday], now.day, MONTHS[now.month], now.year)
+    if holiday then text = text .. "\nFeriado: " .. holiday end
+    return text, holiday and "holiday" or "calendar"
+end
+
+function DigitalClock:_pauseAutoSuspend()
+    if Device:isCervantes() or Device:isKobo() then
+        PluginShare.pause_auto_suspend = true
+    elseif Device:isKindle() then
+        PluginShare.pause_auto_suspend = true
+        PluginShare.keepalive = true
+        os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 1")
+    else
+        logger.warn("pause suspend not supported on this device")
+    end
+end
+
+function DigitalClock:_startAutoSuspend()
+    if Device:isCervantes() or Device:isKobo() then
+        PluginShare.pause_auto_suspend = false
+    elseif Device:isKindle() then
+        PluginShare.pause_auto_suspend = false
+        PluginShare.keepalive = false
+        os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0")
+    else
+        logger.warn("pause suspend not supported on this device")
+    end
+end
+
+function DigitalClock:_getNextDateRefreshInSeconds()
+    -- Schedule just after the next local midnight (not merely after the
+    -- remaining whole hours, which would drift by the current minutes).
+    local now = os.date("*t")
+    local next_midnight = os.time{
+        year = now.year,
+        month = now.month,
+        day = now.day + 1,
+        hour = 0,
+        min = 0,
+        sec = 5,
+    }
+    return math.max(1, os.difftime(next_midnight, os.time()))
+end
+
+function DigitalClock:addToMainMenu(menu_items)
+    menu_items.digital_clock = {
+        text = _("Digital clock"),
+        sorting_hint = "more_tools",
+        callback = function()
+            self:showClock()
+        end
+    }
+end
+
+-- Build one white flip-clock card with a black frame and a split line.
+local function makeFlipCard(digit, card_width, card_height, font_size)
+    local digit_widget = TextWidget:new{
+        text = digit,
+        face = Font:getFace("cfont", font_size),
+        bold = true,
+        fgcolor = Blitbuffer.COLOR_BLACK,
+        padding = 0,
+    }
+
+    -- FrameContainer adds bordersize on both sides when computing its
+    -- layout size. Leave exactly that much room so the measured card size
+    -- matches the visible card size in HorizontalGroup.
+    local border_size = math.max(3, math.floor(card_width * 0.018))
+    local inner_width = card_width - (2 * border_size)
+    local inner_height = card_height - (2 * border_size)
+    local seam_height = 2
+
+    local card_contents = OverlapGroup:new{
+        dimen = Geom:new{ w = inner_width, h = inner_height },
+        CenterContainer:new{
+            dimen = Geom:new{ w = inner_width, h = inner_height },
+            digit_widget,
+        },
+        LineWidget:new{
+            dimen = Geom:new{ w = inner_width, h = seam_height },
+            background = Blitbuffer.COLOR_BLACK,
+            overlap_offset = { 0, math.floor((inner_height - seam_height) / 2) },
+        },
+    }
+
+    local card = FrameContainer:new{
+        width = card_width,
+        height = card_height,
+        margin = 0,
+        bordersize = border_size,
+        radius = math.floor(card_width * 0.15),
+        padding = 0,
+        color = Blitbuffer.COLOR_BLACK,
+        background = Blitbuffer.COLOR_WHITE,
+        card_contents,
+    }
+
+    return card, digit_widget
+end
+
+-- Persistent preferences are stored separately from the plugin source.
+-- Approximate sunrise/sunset (NOAA fractional-year equations, zenith 90.833).
+-- São Paulo civil time is UTC-3; use the displayed local calendar and clock.
+-- No network request or system-wide theme change is needed.
+local function solarMinutes(now)
+    local year = now.year
+    local days = (year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)) and 366 or 365
+    local g = 2 * math.pi / days * (now.yday - 1)
+    local eq = 229.18 * (0.000075 + 0.001868*math.cos(g) - 0.032077*math.sin(g)
+        - 0.014615*math.cos(2*g) - 0.040849*math.sin(2*g))
+    local decl = 0.006918 - 0.399912*math.cos(g) + 0.070257*math.sin(g)
+        - 0.006758*math.cos(2*g) + 0.000907*math.sin(2*g)
+        - 0.002697*math.cos(3*g) + 0.00148*math.sin(3*g)
+    local lat = math.rad(tonumber(WEATHER_LAT))
+    local arg = (math.cos(math.rad(90.833)) - math.sin(lat)*math.sin(decl)) /
+        (math.cos(lat)*math.cos(decl))
+    local angle = math.deg(math.acos(math.max(-1, math.min(1, arg))))
+    local noon = 720 - 4*tonumber(WEATHER_LON) - eq - 180
+    return math.floor(noon - 4*angle + 0.5), math.floor(noon + 4*angle + 0.5)
+end
+
+function DigitalClock:_updateNightTheme(now)
+    now = now or os.date("*t")
+    local mode = self.preview.night_mode
+    -- The existing solar formula depends on calendar day and fixed coordinates.
+    -- Per-instance cache: no persistent writes, no change to the formula.
+    if self.solar_cache_year ~= now.year or self.solar_cache_day ~= now.yday
+        or self.solar_rise == nil or self.solar_set == nil then
+        self.solar_rise, self.solar_set = solarMinutes(now)
+        self.solar_cache_year, self.solar_cache_day = now.year, now.yday
+    end
+    local rise, set = self.solar_rise, self.solar_set
+    local minute = now.hour*60 + now.min
+    local dark = mode == "night" or (mode == "auto" and (minute < rise or minute >= set))
+    local changed = self.night_active ~= dark
+    self.night_active = dark
+    self.solar_rise, self.solar_set = rise, set
+    return changed
+end
+
+local function defaultPreferences()
+    return {wifi=true, night=true, eco=true, auto=true, startup=true, alerts=true,
+        brightness=30, timeout=60, interval=30, night_mode="auto"}
+end
+
+function DigitalClock:_loadPanelPreferences()
+    self.preview = defaultPreferences()
+    self.persistence = nil
+    local ok, store = pcall(function()
+        return LuaSettings:open(DataStorage:getSettingsDir() .. "/kindle_smart_display.lua")
+    end)
+    if not ok or not store then
+        logger.warn("Kindle Smart Display: settings unavailable", store)
+        return
+    end
+    self.persistence = store
+    local saved = store:readSetting("preferences")
+    if type(saved) ~= "table" then return end
+    for k, v in pairs(self.preview) do
+        if type(v) == "boolean" and type(saved[k]) == "boolean" then self.preview[k] = saved[k] end
+    end
+    -- Migrate the old boolean preference without losing an explicit off setting.
+    if saved.night_mode == "auto" or saved.night_mode == "day" or saved.night_mode == "night" then
+        self.preview.night_mode = saved.night_mode
+    elseif saved.night == false then
+        self.preview.night_mode = "day"
+    end
+    self.preview.night = self.preview.night_mode == "auto"
+    local b = saved.brightness
+    if type(b) == "number" and b >= 0 and b <= 100 then
+        self.preview.brightness = math.floor(b / 5 + 0.5) * 5
+    end
+    if ({[30]=true,[60]=true,[120]=true,[300]=true})[saved.timeout] then self.preview.timeout = saved.timeout end
+    if ({[15]=true,[30]=true,[60]=true})[saved.interval] then self.preview.interval = saved.interval end
+end
+
+function DigitalClock:_savePanelSettings(key, value)
+    if not self.persistence then return false end
+    local ok, err = pcall(function()
+        self.persistence:saveSetting(key, value)
+        self.persistence:flush()
+    end)
+    if not ok then logger.warn("Kindle Smart Display: save failed", err) end
+    return ok
+end
+
+-- The panel uses percentages; KOReader uses the device's native light steps.
+-- Keep the requested percentage in the persistent preferences (hardware rounds it).
+function DigitalClock:_applyFrontlight(percent)
+    local ok, err = pcall(function()
+        local powerd = self.powerd
+        assert(Device:hasFrontlight() and powerd, "frontlight unavailable")
+        local max = tonumber(powerd.fl_max)
+        local min = tonumber(powerd.fl_min) or 0
+        assert(max and max > 0 and max >= min, "invalid frontlight range")
+        assert(type(percent) == "number" and percent >= 0 and percent <= 100,
+            "invalid brightness percentage")
+        if percent == 0 then
+            powerd:turnOffFrontlight()
+        else
+            local native = math.max(1, min, math.floor(max * percent / 100 + 0.5))
+            powerd:setIntensity(math.min(max, native))
+        end
+        if powerd.updateResumeFrontlightState then
+            powerd:updateResumeFrontlightState()
+        end
+        -- Check KOReader's reported state, not a claim of physical measurement.
+        local actual = powerd:frontlightIntensity()
+        local expected = percent == 0 and 0 or
+            math.min(max, math.max(1, min, math.floor(max * percent / 100 + 0.5)))
+        assert(type(actual) == "number" and actual == expected,
+            "frontlight state differs from request")
+    end)
+    if not ok then logger.warn("Kindle Smart Display: frontlight failed", err) end
+    return ok
+end
+
+function DigitalClock:_restoreWeatherCache()
+    if not self.persistence then return end
+    local cached = self.persistence:readSetting("weather_cache")
+    if type(cached) ~= "table" or type(cached.payload) ~= "string"
+        or type(cached.stamp) ~= "number" or cached.stamp <= 0
+        or cached.stamp > os.time() or #cached.payload > 65536 then return end
+    local code, label = (cached.payload:match("^[^\n]+") or ""):match("^(%d+)\t(.+)$")
+    if not code or not label then return end
+    self:_parseForecast(cached.payload, cached.stamp)
+    if not self.forecast then return end
+    self.weather_last, self.weather_last_code = label, tonumber(code)
+    self:_setWeatherText(label .. " (ant.)", self.weather_last_code)
+end
+
+function DigitalClock:showClock()
+    startup_decided = true -- Manual opening also consumes this session’s startup.
+    logger.dbg("Showing flip clock")
+
+    -- Refresh dimensions every time the clock opens. The orientation may
+    -- have changed after the plugin module was first loaded.
+    self.dimen = Screen:getSize()
+    local screen_width = self.dimen.w
+    if self.panel_open then return end
+    if self.dimen.w <= self.dimen.h then
+        UIManager:show(InfoMessage:new{text="Selecione a orientação horizontal do KOReader antes de abrir o painel."})
+        return
+    end
+    self.panel_open = true
+    self.page, self.settings_open = 1, false
+    self.return_suspended = false
+    self:_cancelReturnTimer()
+    self.lights = {{name="Cabeceira"},{name="Mesa"},{name="Parede"}}
+    self.scene = 0
+    self.magic_status, self.magic_results = "Somente leitura", {}
+    self:_loadPanelPreferences()
+    self:_loadMagicRegistry()
+    self:_loadMagicScenes()
+    self:_updateNightTheme()
+    self.forecast, self.forecast_stamp = nil, nil
+    -- Reserve a narrow footer for the four page dots; preserve the clock card dimensions.
+    local screen_height = self.dimen.h - math.floor(self.dimen.h*0.055)
+    if Device:isTouchDevice() then
+        self.ges_events.TapClose = nil
+        for name, gesture in pairs({PanelTap="tap", PanelSwipe="swipe", PanelHold="hold"}) do
+            self.ges_events[name] = {GestureRange:new{ges=gesture, range=Geom:new{x=0,y=0,w=self.dimen.w,h=self.dimen.h}}}
+        end
+    end
+
+    -- Card dimensions scale with the active screen orientation. The four
+    -- cards plus the colon are kept within the width of the Paperwhite 2.
+    local card_width = math.floor(math.min(screen_width * 0.215, 250))
+    local card_height = math.floor(math.min(card_width * 1.28, screen_height * 0.48))
+    local font_size = math.max(42, math.floor(card_height * 0.76))
+    local gap = math.max(8, math.floor(screen_width * 0.014))
+
+    local time_string = os.date("%H%M") -- always 24-hour format
+    self.time_digit_widgets = {}
+    self.time_row = HorizontalGroup:new{ allow_mirroring = false }
+
+    local function addDigit(index)
+        local card, digit_widget = makeFlipCard(
+            time_string:sub(index, index), card_width, card_height, font_size)
+        table.insert(self.time_row, card)
+        table.insert(self.time_digit_widgets, digit_widget)
+    end
+
+    addDigit(1)
+    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
+    addDigit(2)
+    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
+
+    self.colon_widget = TextWidget:new{
+        text = ":",
+        face = Font:getFace("cfont", math.floor(font_size * 0.68)),
+        bold = true,
+        fgcolor = Blitbuffer.COLOR_BLACK,
+        padding = 0,
+    }
+    table.insert(self.time_row, CenterContainer:new{
+        dimen = Geom:new{ w = math.max(20, math.floor(gap * 1.8)), h = card_height },
+        self.colon_widget,
+    })
+    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
+    addDigit(3)
+    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
+    addDigit(4)
+
+    -- Shared larger font and two tightly spaced lines, as in the approved mockup.
+    -- Measure representative longest labels first so both bands use the same
+    -- font size without clipping on the current screen or DPI setting.
+    local info_font_size = math.max(18, math.floor(screen_width * 0.038))
+    local icon_size = math.max(32, math.floor(screen_height * 0.115))
+    local icon_gap = math.max(8, math.floor(icon_size * 0.20))
+    local text_max = math.floor(screen_width * 0.96) - icon_size - 2*icon_gap - math.max(1, math.floor(icon_size/20))
+    text_max = math.max(1, text_max)
+    local samples = {
+        WEATHER_CITY .. " -99°C | Parcialmente nublado",
+        WEATHER_CITY .. " -99°C | Pancadas de chuva",
+        WEATHER_CITY .. " -99°C | Condição indefinida",
+        "segunda-feira, 30 de setembro de 2026",
+        "quarta-feira, 30 de novembro de 2026",
+        "Mín. -99°C Máx. 99°C (ant.)",
+        "Feriado: Confraternização Universal",
+        "Feriado: Proclamação da República",
+    }
+    local info_face, sample_height
+    local line_gap = math.max(1, math.floor(screen_height * 0.002))
+    local weather_gap = math.max(12, math.floor(screen_height * 0.035))
+    local date_gap = weather_gap
+    local band_limit = math.floor((screen_height - self.time_row:getSize().h - weather_gap - date_gap) / 2)
+    while true do
+        info_face = Font:getFace("cfont", info_font_size)
+        local widest, tallest = 0, 0
+        for _, sample in ipairs(samples) do
+            local probe = TextWidget:new{ text=sample, face=info_face, bold=true, padding=0 }
+            local size = probe:getSize()
+            widest, tallest = math.max(widest, size.w), math.max(tallest, size.h)
+        end
+        sample_height = tallest
+        if (widest <= text_max and 2*tallest+line_gap <= band_limit) or info_font_size <= 12 then break end
+        info_font_size = info_font_size - 1
+    end
+    local function makeInfoText(text)
+        return TextWidget:new{
+            text = text, face = info_face, bold = true,
+            max_width = text_max, fgcolor = Blitbuffer.COLOR_BLACK, padding = 0,
+        }
+    end
+    local date_text, date_icon = self:_getDateString()
+    local band_height = math.max(icon_size, 2*sample_height+line_gap)
+    -- Increase only the symmetric vertical spacing, after measuring the
+    -- original fonts and bands so their sizes remain unchanged.
+    -- Cap the new spacing to the available screen height.
+    local available_gap = math.floor((screen_height - self.time_row:getSize().h - 2*band_height) / 2)
+    local desired_gap = math.max(weather_gap, math.floor(screen_height * 0.08))
+    weather_gap = math.max(0, math.min(desired_gap, available_gap - 8))
+    date_gap = weather_gap
+    local function makeBand(text, icon)
+        local band = InfoBand:new{
+            dimen = Geom:new{w=screen_width, h=band_height},
+            text_widget=makeInfoText(" "), second_widget=makeInfoText(" "),
+            icon=icon, icon_size=icon_size, gap=icon_gap, line_gap=line_gap,
+            text_column_width=text_max,
+        }
+        band:setText(text)
+        return band
+    end
+    self.weather_band = makeBand(WEATHER_CITY .. " | Consultando previsão...", "unknown")
+    self.date_band = makeBand(date_text, date_icon)
+    local weather_band, date_band = self.weather_band, self.date_band
+    local weather_height, date_height = band_height, band_height
+    self.vertical_container = VerticalGroup:new{
+        align = "center",
+        allow_mirroring = false,
+        weather_band,
+        VerticalSpan:new{ width = weather_gap },
+        self.time_row,
+        VerticalSpan:new{ width = date_gap },
+        date_band,
+    }
+
+    local group_height = self.vertical_container:getSize().h
+    local row_height = self.time_row:getSize().h
+    local group_top = math.floor((screen_height - group_height) / 2)
+    local time_top = group_top + weather_height + weather_gap
+    self.weather_dimen = Geom:new{
+        x = 0, y = group_top, w = screen_width, h = weather_height,
+    }
+    self.time_dimen = Geom:new{
+        x = 0, y = time_top, w = screen_width, h = row_height,
+    }
+    self.date_dimen = Geom:new{
+        x = 0, y = time_top + row_height + date_gap,
+        w = screen_width, h = date_height,
+    }
+    self.centered_container = CenterContainer:new{
+        dimen = Geom:new{w=screen_width,h=screen_height},
+        self.vertical_container,
+    }
+    self[1] = FrameContainer:new{
+        background = Blitbuffer.COLOR_WHITE,
+        bordersize = 0,
+        padding = 0,
+        self.centered_container,
+    }
+
+    self.powerd = Device:getPowerDevice()
+    self:_applyFrontlight(self.preview.brightness)
+
+    UIManager:show(self, "full")
+    self:_pauseAutoSuspend()
+    self:setupAutoRefreshTime()
+    if not self:_applyWifi(self.preview.wifi, false) then
+        self:_queueWeather(self:_weatherDelay())
+    end
+end
+
+function DigitalClock:_setWeatherText(text, code)
+    if self.weather_band then
+        self.weather_band.icon = weatherIcon(code)
+        -- Keep the city, current temperature and condition on the first line;
+        -- show the minimum and maximum immediately below it, with no blank line.
+        local first, second = text:match("^(.-) | Mín (.*)$")
+        if first then text = first .. "\nMín. " .. second:gsub("Máx ", "Máx. ") end
+        self.weather_band:setText(text)
+        UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.weather_dimen or self.dimen)
+    end
+end
+
+function DigitalClock:_cancelWeather()
+    if self.autoRefreshWeather then UIManager:unschedule(self.autoRefreshWeather) end
+    if self.pollWeather then UIManager:unschedule(self.pollWeather) end
+    if self.weather_pid then
+        if not ffiUtil.isSubProcessDone(self.weather_pid) then
+            ffiUtil.terminateSubProcess(self.weather_pid)
+            ffiUtil.isSubProcessDone(self.weather_pid, true)
+        end
+        pcall(ffiUtil.readAllFromFD, self.weather_fd)
+        self.weather_pid, self.weather_fd = nil, nil
+    end
+end
+
+-- KOReader owns the radio and network events; never use shell Wi-Fi commands.
+function DigitalClock:_networkManager()
+    local ok, mgr = pcall(require, "ui/network/manager")
+    if ok and mgr then return mgr end
+    return nil
+end
+
+function DigitalClock:_wifiState()
+    local mgr = self:_networkManager()
+    if not mgr then return nil end
+    local ok, on = pcall(mgr.isWifiOn, mgr)
+    if ok and type(on)=="boolean" then return on end
+    return nil
+end
+
+function DigitalClock:_wifiConnected()
+    local mgr = self:_networkManager()
+    if not mgr then return nil end
+    local ok, connected = pcall(mgr.isConnected, mgr)
+    if ok and type(connected)=="boolean" then return connected end
+    return nil
+end
+
+function DigitalClock:_weatherInterval()
+    return (tonumber(self.preview.interval) or 30)*60
+end
+
+function DigitalClock:_queueWeather(delay)
+    if not self.autoRefreshWeather then return end
+    UIManager:unschedule(self.autoRefreshWeather)
+    if self.panel_open and not self.return_suspended and self.preview.wifi then
+        UIManager:scheduleIn(math.max(1,delay or 1),self.autoRefreshWeather)
+    end
+end
+
+function DigitalClock:_weatherDelay()
+    if self.preview.eco and self.forecast_stamp then
+        local age = os.time()-self.forecast_stamp
+        if age>=0 and age<self:_weatherInterval() then
+            return self:_weatherInterval()-age
+        end
+    end
+    return 1
+end
+
+function DigitalClock:_markWeatherOffline()
+    local text = self.weather_last and (self.weather_last .. " (ant.)")
+        or (WEATHER_CITY .. " | Previsão indisponível")
+    self:_setWeatherText(text, self.weather_last_code)
+end
+
+function DigitalClock:_applyWifi(wanted, interactive)
+    local mgr = self:_networkManager()
+    local state = self:_wifiState()
+    if not mgr or state==nil then
+        logger.warn("Kindle Smart Display: Wi-Fi state unavailable")
+        return false
+    end
+    if not wanted then
+        self:_cancelMagicRefresh();self:_invalidateMagicStates()
+        self:_cancelMagicScan()
+        self:_cancelWeather()
+        self:_cancelAlerts()
+        self.alert_failed=true
+        self:_markWeatherOffline()
+        self.wifi_waits = 0
+    end
+    if state==wanted and not (not wanted and mgr.pending_connection) then
+        if wanted then
+            self.wifi_waits = self:_wifiConnected()==false and 15 or 0
+            self:_queueWeather(self:_weatherDelay())
+            self:_queueAlerts(8)
+        end
+        return true
+    end
+    if wanted and mgr.pending_connection then
+        self.wifi_waits = 15
+        self:_queueWeather(2)
+        self:_queueAlerts(8)
+        return true
+    end
+    local ok, result
+    if wanted then
+        ok, result = pcall(mgr.enableWifi,mgr,nil,interactive==true)
+        if ok and result~=false then
+            self.wifi_waits = 15 -- bounded connection polling, no recursive enable calls
+            self:_queueWeather(2)
+            self:_queueAlerts(8)
+        end
+    else
+        ok, result = pcall(mgr.disableWifi,mgr,nil,interactive==true)
+    end
+    if not ok or result==false then
+        logger.warn("Kindle Smart Display: Wi-Fi change failed",result)
+        return false
+    end
+    return true
+end
+
+-- Read-only LAN discovery. Never send lighting or configuration commands.
+local function parseMagicHomeReply(payload, sender)
+    if type(payload) ~= "string" or #payload > 512 then return nil end
+    payload = payload:gsub("[\r\n%z]+$", "")
+    local ip, mac, model = payload:match("^([%d.]+),([%x:%-]+),([^,]+)$")
+    if not ip or ip ~= sender then return nil end
+    local a,b,c,d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+    if not a or tonumber(a)>255 or tonumber(b)>255 or tonumber(c)>255 or tonumber(d)>255 then return nil end
+    mac = mac:gsub("[:%-]", ""):upper()
+    if #mac ~= 12 or not mac:match("^%x+$") then return nil end
+    -- Treat the label as untrusted identification, not a confirmed model.
+    if #model > 64 or not model:match("^[%w%._%-%s]+$") or model:find("[%c]") then return nil end
+    return {ip=ip, mac=mac, model=model}
+end
+
+function DigitalClock:_cancelMagicScan()
+    self:_cancelMagicTCPScan()
+    if self.magic_poll then UIManager:unschedule(self.magic_poll); self.magic_poll=nil end
+    if self.magic_udp then pcall(self.magic_udp.close,self.magic_udp); self.magic_udp=nil end
+    if self.magic_status=="Buscando..." then self.magic_status="Busca cancelada · Simulação" end
+end
+
+function DigitalClock:_showMagicResults()
+    local results = self.magic_results or {}
+    local lines = {"Magic Home — descoberta local", "Dispositivos encontrados: "..#results, ""}
+    for i,v in ipairs(results) do
+        lines[#lines+1]=i..". IP: "..v.ip.."\nMAC: "..v.mac.."\nIdentificação: "..v.model.."\n"
+    end
+    if #results==0 then lines[#lines+1]="Nenhuma resposta válida. Confira se o Kindle e as controladoras estão na mesma rede Wi-Fi, com as fitas energizadas. A ausência de resposta não prova incompatibilidade." end
+    lines[#lines+1]="\nSomente identificação. Nenhuma fita foi acionada."
+    local message=table.concat(lines,"\n")
+    local ok,viewer=pcall(require,"ui/widget/textviewer")
+    if ok then
+        local built,widget=pcall(function() return viewer:new{title="Dispositivos encontrados",text=message,width=math.floor(self.dimen.w*0.9),height=math.floor(self.dimen.h*0.9)} end)
+        if built and widget then UIManager:show(widget); return end
+    end
+    UIManager:show(InfoMessage:new{text=message})
+end
+
+-- Read-only TCP state query; no IP addresses are embedded or persisted.
+local function privateMagicIP(ip)
+    if type(ip)~="string" then return nil end
+    ip=ip:match("^%s*(.-)%s*$")
+    local a,b,c,d=ip:match("^(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)$")
+    if not a then return nil end
+    a,b,c,d=tonumber(a),tonumber(b),tonumber(c),tonumber(d)
+    if a>255 or b>255 or c>255 or d>255 or d==0 or d==255 then return nil end
+    if not (a==10 or (a==172 and b>=16 and b<=31) or (a==192 and b==168)) then return nil end
+    return string.format("%d.%d.%d.%d",a,b,c,d)
+end
+
+local function decodeMagicState(data)
+    if type(data)~="string" or #data~=14 or data:byte(1)~=0x81 then return nil,"Formato de resposta desconhecido" end
+    local sum=0
+    for i=1,13 do sum=(sum+data:byte(i))%256 end
+    if sum~=data:byte(14) then return nil,"Checksum incorreto" end
+    local p=data:byte(3)
+    if p~=0x23 and p~=0x24 then return nil,"Estado de energia desconhecido" end
+    local hex={}
+    for i=1,14 do hex[i]=string.format("%02X",data:byte(i)) end
+    return {model=data:byte(2),on=p==0x23,r=data:byte(7),g=data:byte(8),b=data:byte(9),mode=data:byte(4),hex=table.concat(hex,"-")}
+end
+
+local function queryMagicState(ip,limit)
+    ip=privateMagicIP(ip)
+    if not ip then return nil,"Informe um IPv4 privado válido" end
+    local tcp
+    local ok,result,reason=pcall(function()
+        local socket=require("socket")
+        tcp=assert(socket.tcp())
+        local deadline=socket.gettime()+(limit or 5)
+        local function timeout()
+            local remaining=deadline-socket.gettime()
+            assert(remaining>0,"Tempo limite atingido")
+            assert(tcp:settimeout(remaining,"t"))
+            assert(tcp:settimeout(remaining,"b"))
+        end
+        timeout(); assert(tcp:connect(ip,5577))
+        timeout(); assert(tcp:send(string.char(0x81,0x8A,0x8B,0x96)))
+        timeout(); local data,err=tcp:receive(14)
+        if not data then return nil,"Resposta incompleta: "..tostring(err) end
+        return decodeMagicState(data)
+    end)
+    if tcp then pcall(tcp.close,tcp) end
+    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
+    return result,reason
+end
+
+function DigitalClock:_showMagicIPDialog()
+    self:_cancelMagicScan()
+    if not self.preview.wifi or self:_wifiState()==false then
+        UIManager:show(InfoMessage:new{text="Conecte o Kindle à rede Wi-Fi local.",timeout=4});return
+    end
+    local InputDialog=require("ui/widget/inputdialog")
+    local dialog
+    dialog=InputDialog:new{
+        title="Consultar IP — Magic Home",input=self.magic_last_ip or "",input_type="text",
+        buttons={{{text="Cancelar",id="close",callback=function() UIManager:close(dialog); self:_resetReturnTimer() end},
+        {text="Consultar",is_enter_default=true,callback=function()
+            local ip=privateMagicIP(dialog:getInputText())
+            if not ip then UIManager:show(InfoMessage:new{text="Digite um IPv4 privado válido.",timeout=3});return end
+            UIManager:close(dialog)
+            if not self.panel_open then return end
+            self.magic_last_ip=ip -- RAM only; never included in the OTA payload or persisted.
+            self:_resetReturnTimer()
+            local state,err=queryMagicState(ip)
+            local message
+            if state then
+                self.magic_status="Consulta TCP OK"
+                message=string.format("IP: %s\nTCP: 5577\nResposta: 14 bytes\nChecksum: OK\nModelo: 0x%02X\nEstado: %s\nRGB: %d / %d / %d\n\n%s\n\nConsulta somente. Nenhuma fita acionada.",ip,state.model,state.on and "Ligada" or "Desligada",state.r,state.g,state.b,state.hex)
+            else
+                self.magic_status="Consulta TCP falhou"
+                message="IP: "..ip.."\nFalha: "..tostring(err).."\nConfira a rede local e o IP. Nenhuma fita acionada."
+            end
+            self:_resetReturnTimer();self:_panelRedraw()
+            UIManager:show(InfoMessage:new{text=message})
+        end}}},
+    }
+    UIManager:show(dialog);dialog:onShowKeyboard()
+end
+
+
+-- Local registry only. MAC is owner-entered metadata, not authenticated by TCP.
+local function magicMAC(value)
+    if type(value)~="string" then return nil end
+    value=value:gsub("[:-]", ""):upper()
+    if #value~=12 or not value:match("^%x+$") or value=="000000000000" or value=="FFFFFFFFFFFF" then return nil end
+    return value
+end
+local function magicEntry(text)
+    if type(text)~="string" then return nil end
+    local ip,mac=text:match("^%s*([%d.]+)%s*[,; ]%s*([%x:%-]+)%s*$")
+    ip,mac=privateMagicIP(ip),magicMAC(mac)
+    if not ip or not mac then return nil end
+    return {ip=ip,mac=mac}
+end
+local function cleanMagicRegistry(saved)
+    local out,ips,macs={},{},{}
+    if type(saved)~="table" then return out end
+    for i=1,3 do
+        local v=saved[tostring(i)]
+        if type(v)=="table" then
+            local ip,mac=privateMagicIP(v.ip),magicMAC(v.mac)
+            if ip and not ips[ip] and (not mac or not macs[mac]) then
+                out[tostring(i)]={ip=ip,mac=mac};ips[ip]=true;if mac then macs[mac]=true end
+            end
+        end
+    end
+    return out
+end
+function DigitalClock:_loadMagicRegistry()
+    local saved
+    if self.persistence then
+        local ok,v=pcall(self.persistence.readSetting,self.persistence,"magic_registry_v1")
+        if ok then saved=v end
+    end
+    self.magic_registry=cleanMagicRegistry(saved)
+    self:_invalidateMagicStates()
+end
+function DigitalClock:_invalidateMagicStates()
+    for i,l in ipairs(self.lights or {}) do
+        l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil
+        l.status=self.magic_registry and self.magic_registry[tostring(i)] and "A consultar" or "Toque para cadastrar"
+    end
+end
+function DigitalClock:_cancelMagicRefresh()
+    if self.magic_refresh then UIManager:unschedule(self.magic_refresh);self.magic_refresh=nil end
+end
+function DigitalClock:_magicVisible()
+    return self.panel_open and not self.return_suspended and self.page==2 and not self.settings_open
+end
+function DigitalClock:_magicOnline()
+    return self.preview and self.preview.wifi and self:_wifiState()~=false
+end
+function DigitalClock:_applyMagicReading(i,state,err)
+    local l=self.lights[i];l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil
+    if state and state.model==0x33 then
+        l.on=state.on;l.checked=os.date("%H:%M");l.magic_state=state
+        -- Relative RGB channel amplitude only, not an independent brightness readback.
+        if state.on and state.mode==0x61 then l.level=math.floor(math.max(state.r,state.g,state.b)*100/255+0.5) end
+        if not state.on then l.level=0 end
+        l.status=(state.on and "Ligada" or "Desligada").." · "..l.checked
+    else
+        l.status=state and "Modelo diferente" or "Indisponível"
+        l.last_error=err
+    end
+end
+function DigitalClock:_startMagicRefresh()
+    self:_cancelMagicRefresh()
+    self:_cancelMagicScan()
+    if not self:_magicVisible() then return end
+    self:_invalidateMagicStates()
+    self.scene=0
+    local total=0
+    for i=1,3 do if self.magic_registry[tostring(i)] then total=total+1 end end
+    if total==0 then self.magic_status="Use Cadastrar fitas";self:_panelRedraw();return end
+    if not self:_magicOnline() then
+        for i,l in ipairs(self.lights) do if self.magic_registry[tostring(i)] then l.status="Wi-Fi indisponível" end end
+        self.magic_status="Wi-Fi indisponível";self:_panelRedraw();return
+    end
+    self.magic_status="Consultando estados"
+    local index,good=0,0
+    local callback
+    callback=function()
+        if self.magic_refresh~=callback then return end
+        if not self:_magicVisible() or not self:_magicOnline() then
+            self:_cancelMagicRefresh(); self:_invalidateMagicStates();self.magic_status="Consulta interrompida"
+            if self:_magicVisible() then self:_panelRedraw() end
+            return
+        end
+        repeat index=index+1 until index>3 or self.magic_registry[tostring(index)]
+        if index>3 then
+            self.magic_refresh=nil
+            self.magic_status=good.."/"..total.." OK · controle ativo"
+            self:_panelRedraw();return
+        end
+        local state,err=queryMagicState(self.magic_registry[tostring(index)].ip)
+        self:_applyMagicReading(index,state,err)
+        if state and state.model==0x33 then good=good+1 end
+        self:_panelRedraw()
+        UIManager:scheduleIn(0.15,callback)
+    end
+    self.magic_refresh=callback
+    self:_panelRedraw();UIManager:scheduleIn(0.15,callback)
+end
+function DigitalClock:_saveMagicRegistry(index,entry)
+    local old=self.magic_registry
+    local next_registry=cleanMagicRegistry(old)
+    next_registry[tostring(index)]=entry
+    if not self:_savePanelSettings("magic_registry_v1",next_registry) then
+        -- Avoid leaving a failed write in the settings object's in-memory table.
+        if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"magic_registry_v1",old) end
+        return false
+    end
+    self.magic_registry=next_registry
+    return true
+end
+function DigitalClock:_showMagicRegistryDialog(index)
+    self:_cancelMagicRefresh();self:_cancelMagicScan();self:_resetReturnTimer()
+    local key=tostring(index)
+    local old=self.magic_registry[key]
+    local InputDialog=require("ui/widget/inputdialog")
+    local dialog
+    local function finish()
+        UIManager:close(dialog)
+        if self.panel_open then self:_resetReturnTimer();self:_startMagicRefresh() end
+    end
+    local function notice(message)
+        UIManager:show(InfoMessage:new{text=message,timeout=4})
+    end
+    dialog=InputDialog:new{
+        title=self.lights[index].name.." — IP, MAC (12 dígitos hex.)",
+        input=old and (old.ip..", "..(old.mac or "")) or "",input_type="text",
+        buttons={{{text="Cancelar",id="close",callback=finish},
+        {text="Remover",callback=function()
+            if not self.panel_open then UIManager:close(dialog);return end
+            if not self:_saveMagicRegistry(index,nil) then notice("Falha ao salvar cadastro.");return end
+            finish()
+        end},
+        {text="Salvar",is_enter_default=true,callback=function()
+            if not self.panel_open then UIManager:close(dialog);return end
+            self:_resetReturnTimer()
+            local entry=magicEntry(dialog:getInputText())
+            if not entry then notice("Digite IP privado, vírgula e MAC (12 caracteres hexadecimais).") ;return end
+            for k,v in pairs(self.magic_registry) do
+                if k~=key and (entry.ip==v.ip or entry.mac==v.mac) then notice("IP ou MAC já cadastrado em outra fita.");return end
+            end
+            if not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
+            local state=queryMagicState(entry.ip)
+            if not state or state.model~=0x33 then notice("IP não respondeu como modelo 0x33. Cadastro não alterado.");return end
+            if not self:_saveMagicRegistry(index,entry) then notice("Falha ao salvar cadastro.");return end
+            finish()
+        end}}},
+    }
+    UIManager:show(dialog);dialog:onShowKeyboard()
+end
+
+-- Local /24 discovery only. The kernel routing table is the source of the subnet;
+-- never embed the owner's addresses or send probes outside the connected subnet.
+local function magicSubnet()
+    local file=io.open('/proc/net/route','r')
+    if not file then return nil,'Tabela de rotas indisponível' end
+    local routes={}
+    local defaults={}
+    for line in file:lines() do
+        local iface,dest,gw,flags,mask=line:match('^(%S+)%s+(%x+)%s+(%x+)%s+(%x+)%s+%S+%s+%S+%s+%S+%s+(%x+)')
+        local f=flags and tonumber(flags,16)
+        if f and f%2==1 and iface~='lo' then
+            if dest=='00000000' and gw~='00000000' then defaults[iface]=true end
+            if gw=='00000000' and mask=='00FFFFFF' and #dest==8 and dest:sub(1,2)=='00' then
+                local prefix=string.format('%d.%d.%d.',tonumber(dest:sub(7,8),16),tonumber(dest:sub(5,6),16),tonumber(dest:sub(3,4),16))
+                if privateMagicIP(prefix..'1') then routes[#routes+1]={iface=iface,prefix=prefix} end
+            end
+        end
+    end
+    file:close()
+    if #routes==1 then return routes[1] end
+    local selected
+    for _,r in ipairs(routes) do
+        if defaults[r.iface] then
+            if selected then return nil,'Mais de uma rede local possível' end
+            selected=r
+        end
+    end
+    return selected, selected and nil or 'Busca requer uma rota local IPv4 /24 identificável'
+end
+local function magicARP(route)
+    local entries={}
+    local file=io.open('/proc/net/arp','r')
+    if not file then return entries end
+    for line in file:lines() do
+        local ip,flags,mac,iface=line:match('^(%S+)%s+%S+%s+(%S+)%s+(%S+)%s+%S+%s+(%S+)')
+        local f=flags and tonumber(flags)
+        if ip and iface==route.iface and ip:sub(1,#route.prefix)==route.prefix and privateMagicIP(ip)
+            and f and math.floor(f/2)%2==1 then entries[ip]=magicMAC(mac) end
+    end
+    file:close()
+    return entries
+end
+-- Power only: require registered MAC and matching on-link ARP before a write.
+-- ARP is a local safety check, not cryptographic authentication.
+local function magicPowerIdentity(entry)
+    local ip=entry and privateMagicIP(entry.ip)
+    local mac=entry and magicMAC(entry.mac)
+    local route=magicSubnet()
+    if not ip or not mac then return nil,"MAC ausente. Recadastre a fita." end
+    if not route or ip:sub(1,#route.prefix)~=route.prefix then return nil,"Rede local diferente" end
+    if magicARP(route)[ip]~=mac then return nil,"MAC não confirmado. Confira IP e recadastre." end
+    return true
+end
+local function sendMagicPower(entry,want)
+    if type(want)~="boolean" then return nil,"Estado inválido" end
+    local ip=entry and privateMagicIP(entry.ip)
+    if not ip then return nil,"IP inválido" end
+    local tcp
+    local ok,result=pcall(function()
+        local socket=require("socket")
+        tcp=assert(socket.tcp())
+        local deadline=socket.gettime()+1.5
+        local function timeout()
+            local remaining=deadline-socket.gettime()
+            assert(remaining>0,"Tempo limite atingido")
+            assert(tcp:settimeout(remaining,"t"));assert(tcp:settimeout(remaining,"b"))
+        end
+        timeout();assert(tcp:connect(ip,5577))
+        local identity,why=magicPowerIdentity(entry);assert(identity,why)
+        local power=want and 0x23 or 0x24
+        local packet=string.char(0x71,power,0x0F,(0x71+power+0x0F)%256)
+        timeout();assert(tcp:send(packet)==#packet,"Envio não confirmado")
+        return true
+    end)
+    if tcp then pcall(tcp.close,tcp) end
+    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
+    return result
+end
+function DigitalClock:_toggleMagicPower(i)
+    self:_resetReturnTimer()
+    local function notice(msg)
+        UIManager:show(InfoMessage:new{text=msg,timeout=5})
+    end
+    if not self:_magicVisible() or not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
+    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then notice("Conclua a consulta ou cadastro primeiro.");return end
+    local entry=self.magic_registry[tostring(i)]
+    local l=self.lights[i]
+    if not entry or not l then notice("Cadastre esta fita primeiro.");return end
+    if not magicMAC(entry.mac) then notice("MAC ausente. Use Cadastrar fitas para confirmar a associação.");return end
+    local previous=l.on
+    if type(previous)~="boolean" then notice("Atualize o estado antes de acionar.");return end
+    local state,err=queryMagicState(entry.ip,1.5)
+    local identity,why=magicPowerIdentity(entry)
+    if not state or state.model~=0x33 or not identity then
+        self:_applyMagicReading(i,nil,why or err);self.magic_status="Comando bloqueado";self:_panelRedraw()
+        notice(why or err or "Modelo não confirmado");return
+    end
+    -- If the app changed the state since the last display, refresh without writing.
+    if state.on~=previous then
+        self:_applyMagicReading(i,state);self.magic_status="Estado atualizado";self:_panelRedraw()
+        notice("O estado mudou. Toque novamente se desejar alternar.");return
+    end
+    local want=not previous
+    local sent,senderr=sendMagicPower(entry,want)
+    -- A failed send may still have reached the device. Read back, never resend automatically.
+    local socket=require("socket")
+    socket.sleep(0.25)
+    local after,readerr=queryMagicState(entry.ip,1.5)
+    if sent and after and after.model==0x33 and after.on~=want then
+        socket.sleep(0.25);after,readerr=queryMagicState(entry.ip,1.5)
+    end
+    local verified,verr=magicPowerIdentity(entry)
+    if not verified or not after or after.model~=0x33 then
+        self:_applyMagicReading(i,nil,verr or readerr or senderr)
+        self.magic_status="Estado não confirmado";self:_panelRedraw()
+        notice("Estado não confirmado. Atualize antes de tentar novamente.");return
+    end
+    self:_applyMagicReading(i,after)
+    self.scene=0
+    if sent and after.on==want then
+        self.magic_status=l.name..(want and " ligada" or " desligada").." · OK"
+    else
+        self.magic_status="Confira o estado real"
+        notice("Comando sem confirmação de sucesso. Estado lido novamente; não houve reenvio.")
+    end
+    self:_resetReturnTimer();self:_panelRedraw()
+end
+
+-- Static RGB only (model 0x33, LEDENET 8-byte protocol). Never turn on via brightness.
+local function sameMagicRGB(a,b)
+    return a and b and a.model==b.model and a.on==b.on and a.mode==b.mode
+        and a.r==b.r and a.g==b.g and a.b==b.b
+end
+local function magicBrightnessTarget(state,delta)
+    if not state or state.model~=0x33 or not state.on or state.mode~=0x61 then
+        return nil,"Ligue a fita e selecione uma cor fixa no Magic Home."
+    end
+    if delta~=10 and delta~=-10 then return nil,"Passo inválido" end
+    local peak=math.max(state.r,state.g,state.b)
+    if peak==0 then return nil,"Escolha uma cor não preta no Magic Home." end
+    local pct=math.floor(peak*100/255+0.5)
+    if (delta<0 and pct<=10) or (delta>0 and pct>=100) then return nil,"Limite de intensidade atingido." end
+    local target=math.max(10,math.min(100,pct+delta))
+    local newpeak=math.floor(target*255/100+0.5)
+    local function scale(v) return math.floor(v*newpeak/peak+0.5) end
+    return {r=scale(state.r),g=scale(state.g),b=scale(state.b),pct=target}
+end
+local function magicBrightnessPacket(rgb)
+    -- Model 0x33 is RGB only; full color write mask 0x00, unused white = 0.
+    local packet=string.char(0x31,rgb.r,rgb.g,rgb.b,0x00,0x00,0x0F)
+    local sum=0;for j=1,#packet do sum=(sum+packet:byte(j))%256 end
+    return packet..string.char(sum)
+end
+local function sendMagicBrightness(entry,rgb)
+    local ip=entry and privateMagicIP(entry.ip)
+    if not ip then return nil,"IP inválido" end
+    local tcp
+    local ok,result=pcall(function()
+        local socket=require("socket")
+        tcp=assert(socket.tcp())
+        local deadline=socket.gettime()+1.5
+        local function timeout()
+            local remaining=deadline-socket.gettime()
+            assert(remaining>0,"Tempo limite atingido")
+            assert(tcp:settimeout(remaining,"t"));assert(tcp:settimeout(remaining,"b"))
+        end
+        timeout();assert(tcp:connect(ip,5577))
+        local identity,why=magicPowerIdentity(entry);assert(identity,why)
+        local packet=magicBrightnessPacket(rgb)
+        timeout();assert(tcp:send(packet)==#packet,"Envio não confirmado")
+        return true
+    end)
+    if tcp then pcall(tcp.close,tcp) end
+    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
+    return result
+end
+local function magicBrightnessMatches(state,target)
+    return state and state.model==0x33 and state.on and state.mode==0x61
+        and math.abs(state.r-target.r)<=1 and math.abs(state.g-target.g)<=1 and math.abs(state.b-target.b)<=1
+end
+function DigitalClock:_adjustMagicBrightness(i,delta)
+    self:_resetReturnTimer()
+    local function notice(msg) UIManager:show(InfoMessage:new{text=msg,timeout=5}) end
+    if not self:_magicVisible() or not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
+    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then notice("Conclua a consulta ou cadastro primeiro.");return end
+    local entry=self.magic_registry[tostring(i)]
+    local l=self.lights[i]
+    if not entry or not l then notice("Cadastre esta fita primeiro.");return end
+    if not magicMAC(entry.mac) then notice("MAC ausente. Use Cadastrar fitas para confirmar a associação.");return end
+    if not l.magic_state then notice("Atualize o estado antes de ajustar.");return end
+    local state,err=queryMagicState(entry.ip,1.5)
+    local identity,why=magicPowerIdentity(entry)
+    if not state or state.model~=0x33 or not identity then
+        self:_applyMagicReading(i,nil,why or err);self.magic_status="Comando bloqueado";self:_panelRedraw()
+        notice(why or err or "Modelo não confirmado");return
+    end
+    if not sameMagicRGB(state,l.magic_state) then
+        self:_applyMagicReading(i,state);self.magic_status="Estado atualizado";self:_panelRedraw()
+        notice("O estado mudou. Toque novamente para ajustar.");return
+    end
+    local target,reason=magicBrightnessTarget(state,delta)
+    if not target then notice(reason);return end
+    local sent,senderr=sendMagicBrightness(entry,target)
+    -- Read back even after failed send; never resend automatically.
+    local socket=require("socket");socket.sleep(0.25)
+    local after,readerr=queryMagicState(entry.ip,1.5)
+    if sent and not magicBrightnessMatches(after,target) then
+        socket.sleep(0.25);after,readerr=queryMagicState(entry.ip,1.5)
+    end
+    local verified,verr=magicPowerIdentity(entry)
+    if not verified or not after or after.model~=0x33 then
+        self:_applyMagicReading(i,nil,verr or readerr or senderr);self.magic_status="Estado não confirmado";self:_panelRedraw()
+        notice("Estado não confirmado. Atualize antes de tentar novamente.");return
+    end
+    self:_applyMagicReading(i,after);self.scene=0
+    if sent and magicBrightnessMatches(after,target) then
+        self.magic_status=l.name.." · intensidade OK"
+    else
+        self.magic_status="Confira o estado real";notice("A intensidade solicitada não foi confirmada. Não houve reenvio.")
+    end
+    self:_resetReturnTimer();self:_panelRedraw()
+end
+
+-- Local scenes: fixed RGB for powered-on strips; powered-off strips store power only.
+local MAGIC_SCENE_NAMES={"Relaxar","Leitura","Filme","Dormir"}
+local function sceneByte(v)
+    return type(v)=="number" and v>=0 and v<=255 and v==math.floor(v)
+end
+local function cleanMagicScenes(raw)
+    local out={}
+    if type(raw)~="table" then return out end
+    for n=1,4 do
+        local key=tostring(n);local s=raw[key]
+        if type(s)=="table" then
+            local entries,seen={},{};local valid=true
+            for i=1,3 do
+                local e=s[tostring(i)]
+                local mac=type(e)=="table" and magicMAC(e.mac)
+                if not mac or seen[mac] or type(e.on)~="boolean" or
+                    (e.on and not (sceneByte(e.r) and sceneByte(e.g) and sceneByte(e.b))) then valid=false;break end
+                seen[mac]=true
+                entries[tostring(i)]={mac=mac,on=e.on}
+                if e.on then local t=entries[tostring(i)];t.r,t.g,t.b=e.r,e.g,e.b end
+            end
+            if valid then out[key]=entries end
+        end
+    end
+    return out
+end
+function DigitalClock:_loadMagicScenes()
+    local saved
+    if self.persistence then
+        local ok,v=pcall(self.persistence.readSetting,self.persistence,"magic_scenes_v1")
+        if ok then saved=v end
+    end
+    self.magic_scenes=cleanMagicScenes(saved)
+end
+local function magicSceneRead(entry)
+    if not entry or not magicMAC(entry.mac) then return nil,"Cadastro ou MAC ausente" end
+    local state,err=queryMagicState(entry.ip,1.5)
+    if not state or state.model~=0x33 then return nil,err or "Modelo não confirmado" end
+    local identity,why=magicPowerIdentity(entry)
+    if not identity then return nil,why end
+    return state
+end
+local function magicSceneMatches(state,target)
+    if not state or state.model~=0x33 or state.on~=target.on then return false end
+    if not target.on then return true end
+    return magicBrightnessMatches(state,target)
+end
+function DigitalClock:_magicSceneNotice(msg)
+    self:_resetReturnTimer();self:_panelRedraw()
+    UIManager:show(InfoMessage:new{text=msg})
+end
+function DigitalClock:_captureMagicScene(index)
+    if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
+    local next_scenes=cleanMagicScenes(self.magic_scenes);local captured={}
+    for i=1,3 do
+        local key=tostring(i);local entry=self.magic_registry[key]
+        local state,err=magicSceneRead(entry)
+        self:_applyMagicReading(i,state,err)
+        if not state or (state.on and state.mode~=0x61) then
+            self.scene=0;self.magic_status="Cena não salva"
+            self:_magicSceneNotice(self.lights[i].name..": "..(err or "selecione uma cor fixa")..". Cena anterior preservada.");return
+        end
+        local e={mac=magicMAC(entry.mac),on=state.on}
+        if state.on then e.r,e.g,e.b=state.r,state.g,state.b end
+        captured[key]=e
+    end
+    next_scenes[tostring(index)]=captured
+    next_scenes=cleanMagicScenes(next_scenes)
+    if not next_scenes[tostring(index)] then self:_magicSceneNotice("Cadastro inválido. Cena anterior preservada.");return end
+    local old=self.magic_scenes
+    if not self:_savePanelSettings("magic_scenes_v1",next_scenes) then
+        if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"magic_scenes_v1",old) end
+        self:_magicSceneNotice("Falha ao salvar cena.");return
+    end
+    self.magic_scenes=next_scenes;self.scene=index;self.magic_status="Cena salva · 3/3"
+    self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." salva. Nenhuma fita foi acionada.")
+end
+-- A scene is not atomic across controllers: stop on the first failed step, never retry writes.
+function DigitalClock:_applyMagicScene(index)
+    if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
+    local target=cleanMagicScenes(self.magic_scenes)[tostring(index)]
+    if not target then self:_magicSceneNotice("Salve a cena primeiro.");return end
+    self.scene=0
+    local function failure(i,reason,completed,preflight)
+        self.magic_status=preflight and "Cena bloqueada" or (completed.."/3 · cena incompleta")
+        self:_magicSceneNotice(self.lights[i].name..": "..tostring(reason or "estado não confirmado")..
+            (preflight and ". Nenhum comando enviado." or ". Cena incompleta; alterações anteriores podem permanecer. Atualize os estados. Nenhum reenvio automático."))
+    end
+    -- Validate all associations and all endpoints before sending any write.
+    for i=1,3 do
+        local key=tostring(i);local entry=self.magic_registry[key]
+        if not entry or magicMAC(entry.mac)~=target[key].mac then failure(i,"Associação alterada; salve a cena novamente",0,true);return end
+        local state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+        if not state then failure(i,err,0,true);return end
+    end
+    local socket=require("socket")
+    for i=1,3 do
+        local key=tostring(i);local entry=self.magic_registry[key];local want=target[key]
+        local state,err=magicSceneRead(entry)
+        if not state then self:_applyMagicReading(i,nil,err);failure(i,err,i-1,false);return end
+        if state.on~=want.on then
+            local sent,why=sendMagicPower(entry,want.on)
+            socket.sleep(0.25)
+            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+            if not sent or not state or state.on~=want.on then failure(i,why or err,i-1,false);return end
+        end
+        -- Off snapshots do not write color. If powering on, power may briefly restore the previous color.
+        if want.on and not magicSceneMatches(state,want) then
+            local sent,why=sendMagicBrightness(entry,want)
+            socket.sleep(0.25)
+            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+            if not sent or not magicSceneMatches(state,want) then failure(i,why or err,i-1,false);return end
+        end
+        self:_applyMagicReading(i,state)
+    end
+    -- Final readback of every target, since another app may change a strip during the operation.
+    local matched=0
+    for i=1,3 do
+        local key=tostring(i);local state,err=magicSceneRead(self.magic_registry[key]);self:_applyMagicReading(i,state,err)
+        if magicSceneMatches(state,target[key]) then matched=matched+1 end
+    end
+    if matched==3 then self.scene=index;self.magic_status="Cena aplicada · 3/3";self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." aplicada. 3/3 confirmadas.")
+    else self.magic_status=matched.."/3 · cena incompleta";self:_magicSceneNotice("Nem todos os estados foram confirmados. Atualize antes de tentar novamente.") end
+end
+function DigitalClock:_showMagicSceneDialog(index)
+    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then
+        UIManager:show(InfoMessage:new{text="Conclua a consulta ou cadastro primeiro.",timeout=4});return
+    end
+    local ButtonDialog=require("ui/widget/buttondialog")
+    self.magic_scenes=self.magic_scenes or {}
+    local saved=self.magic_scenes[tostring(index)]
+    local function close() self:_closeMagicWizard();self:_resetReturnTimer() end
+    local function show(title,rows)
+        self:_closeMagicWizard();self:_cancelReturnTimer()
+        self.magic_wizard=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
+        UIManager:show(self.magic_wizard)
+    end
+    local rows={}
+    if saved then rows[#rows+1]={{text="Aplicar cena",callback=function() close();self:_applyMagicScene(index) end}} end
+    rows[#rows+1]={{text=saved and "Substituir pela iluminação atual" or "Salvar iluminação atual",callback=function()
+        show("Salvar "..MAGIC_SCENE_NAMES[index].."?\n"..(saved and "Substitui a cena anterior.\n" or "").."Apenas consulta as três fitas.",{{{text="Cancelar",callback=close},{text="Salvar",callback=function() close();self:_captureMagicScene(index) end}}})
+    end}}
+    rows[#rows+1]={{text="Cancelar",callback=close}}
+    show(MAGIC_SCENE_NAMES[index]..(saved and " — salva" or " — não configurada"),rows)
+end
+
+function DigitalClock:_closeMagicWizard()
+    if self.magic_wizard then
+        local dialog=self.magic_wizard;self.magic_wizard=nil;UIManager:close(dialog)
+    end
+end
+function DigitalClock:_cancelMagicTCPScan()
+    if self.magic_tcp_poll then
+        UIManager:unschedule(self.magic_tcp_poll);self.magic_tcp_poll=nil
+        self.magic_status='Busca cancelada'
+    end
+    self:_closeMagicWizard()
+end
+function DigitalClock:_showMagicWizard(results,route)
+    if not self:_magicVisible() then return end
+    local ButtonDialog=require('ui/widget/buttondialog')
+    local chosen,used={},{}
+    local function finish()
+        self:_closeMagicWizard();self:_resetReturnTimer();self:_startMagicRefresh()
+    end
+    local function dialog(title,rows)
+        self:_closeMagicWizard();self:_cancelReturnTimer()
+        self.magic_wizard=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
+        UIManager:show(self.magic_wizard)
+    end
+    local step
+    step=function(i)
+        if not self:_magicVisible() or not self:_magicOnline() then finish();return end
+        if i==4 then
+            local lines={'Confirmar associação das fitas?','Confira os IPs com o aplicativo Magic Home.'}
+            for j=1,3 do lines[#lines+1]=self.lights[j].name..': '..chosen[tostring(j)].ip end
+            lines[#lines+1]='MAC obtido da rede quando disponível; não autenticado.'
+            dialog(table.concat(lines,'\n'),{{{text='Cancelar',callback=finish},{text='Cadastrar todas',callback=function()
+                if not self:_magicVisible() or not self:_magicOnline() then finish();return end
+                -- Revalidate the route and each selected endpoint before committing all three.
+                local current=magicSubnet()
+                if not current or current.iface~=route.iface or current.prefix~=route.prefix then
+                    finish();UIManager:show(InfoMessage:new{text='Rede alterada. Faça uma nova busca.'});return
+                end
+                for j=1,3 do
+                    local e=chosen[tostring(j)]
+                    local state=queryMagicState(e.ip,1.5)
+                    local mac=magicARP(route)[e.ip]
+                    if not state or state.model~=0x33 or (e.mac and mac and e.mac~=mac) then
+                        finish();UIManager:show(InfoMessage:new{text='Dispositivo indisponível ou identidade alterada. Cadastro anterior preservado.'});return
+                    end
+                    e.mac=mac or e.mac
+                end
+                local clean=cleanMagicRegistry(chosen)
+                if not (clean['1'] and clean['2'] and clean['3']) then
+                    finish();UIManager:show(InfoMessage:new{text='IP ou MAC duplicado. Cadastro anterior preservado.'});return
+                end
+                local old=self.magic_registry
+                if not self:_savePanelSettings('magic_registry_v1',clean) then
+                    if self.persistence then pcall(self.persistence.saveSetting,self.persistence,'magic_registry_v1',old) end
+                    finish();UIManager:show(InfoMessage:new{text='Falha ao salvar cadastro.'});return
+                end
+                self.magic_registry=clean
+                finish()
+            end}}})
+            return
+        end
+        local rows={}
+        for _,v in ipairs(results) do
+            local candidate=v
+            if not used[candidate.ip] then
+                rows[#rows+1]={{text=candidate.ip..'  |  '..(candidate.mac or 'MAC não disponível'),callback=function()
+                    if not self:_magicVisible() then finish();return end
+                    chosen[tostring(i)]={ip=candidate.ip,mac=candidate.mac};used[candidate.ip]=true;step(i+1)
+                end}}
+            end
+        end
+        rows[#rows+1]={{text='Cancelar',callback=finish}}
+        dialog('Associar '..self.lights[i].name..' ('..i..'/3)\nSelecione o IP mostrado no aplicativo.',rows)
+    end
+    step(1)
+end
+function DigitalClock:_startMagicTCPScan()
+    self:_cancelMagicRefresh();self:_cancelMagicScan()
+    if not self:_magicVisible() or not self:_magicOnline() then
+        UIManager:show(InfoMessage:new{text='Conecte o Kindle à rede Wi-Fi local.'});return
+    end
+    local route,err=magicSubnet()
+    if not route then UIManager:show(InfoMessage:new{text=err..'. O cadastro manual continua disponível.'});return end
+    local arp=magicARP(route)
+    local candidates,seen={},{}
+    local function add(ip) if not seen[ip] then seen[ip]=true;candidates[#candidates+1]=ip end end
+    -- Prioritize known neighbors; then try the remaining addresses in the same /24.
+    local prior={}
+    for ip in pairs(arp) do prior[#prior+1]=ip end
+    table.sort(prior,function(a,b)return tonumber(a:match('(%d+)$'))<tonumber(b:match('(%d+)$')) end)
+    for _,ip in ipairs(prior) do add(ip) end
+    for n=1,254 do add(route.prefix..n) end
+    local results,idx={},0
+    self.magic_status='Buscando 0/3';self:_panelRedraw();self:_resetReturnTimer()
+    local poll
+    poll=function()
+        if self.magic_tcp_poll~=poll then return end
+        if not self:_magicVisible() or not self:_magicOnline() then self:_cancelMagicTCPScan();return end
+        local current=magicSubnet()
+        if not current or current.iface~=route.iface or current.prefix~=route.prefix then
+            self:_cancelMagicTCPScan();self:_panelRedraw();return
+        end
+        idx=idx+1
+        local ip=candidates[idx]
+        if ip then
+            local state=queryMagicState(ip,0.65)
+            if state and state.model==0x33 then
+                results[#results+1]={ip=ip,mac=magicARP(route)[ip]}
+                self.magic_status='Encontradas '..#results..'/3';self:_panelRedraw()
+            elseif idx%8==0 then
+                self.magic_status='Busca '..idx..'/254 · '..#results..'/3';self:_panelRedraw()
+            end
+        end
+        if #results>=3 or not ip or idx>=#candidates then
+            self.magic_tcp_poll=nil;self:_resetReturnTimer()
+            self.magic_status=#results..'/3 encontradas';self:_panelRedraw()
+            if #results==3 then
+                table.sort(results,function(a,b)return tonumber(a.ip:match('(%d+)$'))<tonumber(b.ip:match('(%d+)$')) end)
+                self:_showMagicWizard(results,route)
+            else UIManager:show(InfoMessage:new{text='Encontradas '..#results..' de 3. Confira se as três fitas estão energizadas e tente novamente. Cadastro anterior preservado.'}) end
+            return
+        end
+        self:_resetReturnTimer();UIManager:scheduleIn(0.05,poll)
+    end
+    self.magic_tcp_poll=poll;UIManager:scheduleIn(0.1,poll)
+end
+
+function DigitalClock:_startMagicScan()
+    if self.magic_udp then return end
+    -- Do not require internet connectivity; only the local radio is needed.
+    if not self.preview.wifi or self:_wifiState()==false then
+        UIManager:show(InfoMessage:new{text="Conecte o Kindle à mesma rede Wi-Fi das fitas. Não é necessário acesso à internet.",timeout=4});return
+    end
+    local ok,socket=pcall(require,"socket")
+    local udp
+    local created,err=pcall(function()
+        assert(ok and socket and socket.udp,"LuaSocket indisponível")
+        udp=assert(socket.udp())
+        -- Prefer the discovery port; some firmware sends replies to it.
+        if not udp:setsockname("*",48899) then
+            udp:close(); udp=nil; udp=assert(socket.udp()); assert(udp:setsockname("*",0))
+        end
+        assert(udp:settimeout(0))
+        assert(udp:setoption("broadcast",true))
+        assert(udp:sendto("HF-A11ASSISTHREAD","255.255.255.255",48899))
+    end)
+    if not created then
+        if udp then pcall(udp.close,udp) end
+        logger.warn("Kindle Smart Display: Magic Home discovery failed",err)
+        self.magic_status="Falha na busca · Simulação"
+        UIManager:show(InfoMessage:new{text="Não foi possível iniciar a busca local. Verifique o Wi-Fi.",timeout=4});self:_panelRedraw();return
+    end
+    self.magic_udp=udp
+    self.magic_status="Buscando..."
+    self.magic_results={}
+    local seen, ticks = {},0
+    local function poll()
+        if self.magic_udp~=udp then return end
+        if not self.panel_open or self.return_suspended or self:_wifiState()==false or self.page~=2 or self.settings_open then self:_cancelMagicScan();return end
+        ticks=ticks+1
+        for _=1,32 do
+            local payload,ip=udp:receivefrom(512)
+            if not payload then break end
+            local v=parseMagicHomeReply(payload,ip)
+            if v and not seen[v.mac] and #self.magic_results<32 then
+                seen[v.mac]=true;self.magic_results[#self.magic_results+1]=v
+            end
+        end
+        if ticks>=24 then
+            self:_cancelMagicScan()
+            table.sort(self.magic_results,function(a,b)return a.mac<b.mac end)
+            self.magic_status=#self.magic_results.." encontrados · Simulação"
+            self:_resetReturnTimer(); self:_panelRedraw();self:_showMagicResults()
+            return
+        end
+        if ticks%4==0 then udp:sendto("HF-A11ASSISTHREAD","255.255.255.255",48899) end
+        UIManager:scheduleIn(0.35,poll)
+    end
+    self.magic_poll=poll
+    UIManager:scheduleIn(0.35,poll)
+    self:_panelRedraw()
+end
+
+function DigitalClock:_activeAlerts()
+    local active={}
+    if not self.preview or not self.preview.alerts then return active end
+    local now=os.date("%Y%m%d%H%M")
+    for _,a in ipairs(self.alert_items or {}) do if a[1]<=now and now<a[2] then active[#active+1]=a end end
+    return active
+end
+function DigitalClock:_alertStatus()
+    if not self.preview.alerts then return "Desativado" end
+    local active=self:_activeAlerts()
+    local stale=self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false
+    if #active>0 then return stale and "Aviso anterior" or "Aviso vigente" end
+    if stale or not self.alert_stamp then return self.alert_pid and "Consultando..." or "Sem verificação" end
+    return "Sem avisos · "..os.date("%H:%M",self.alert_stamp)
+end
+function DigitalClock:_cancelAlerts()
+    if self.refreshAlerts then UIManager:unschedule(self.refreshAlerts) end
+    if self.pollAlerts then UIManager:unschedule(self.pollAlerts) end
+    if self.alert_pid then
+        if not ffiUtil.isSubProcessDone(self.alert_pid) then
+            ffiUtil.terminateSubProcess(self.alert_pid)
+            ffiUtil.isSubProcessDone(self.alert_pid,true)
+        end
+        pcall(ffiUtil.readAllFromFD,self.alert_fd)
+        self.alert_pid,self.alert_fd=nil,nil
+    end
+end
+function DigitalClock:_queueAlerts(delay)
+    if not self.refreshAlerts then return end
+    UIManager:unschedule(self.refreshAlerts)
+    if self.panel_open and not self.return_suspended and self.preview.alerts and self.preview.wifi and not self.alert_pid then
+        UIManager:scheduleIn(math.max(1,delay or 1),self.refreshAlerts)
+    end
+end
+function DigitalClock:_setupAlerts()
+    self.alert_items,self.alert_stamp,self.alert_failed={},nil,true
+    self.alert_count=0
+    local function done(success)
+        self.alert_failed=not success
+        if self.panel_open then self:_panelRedraw() end
+        self:_queueAlerts(self.preview.eco and 1800 or 900)
+    end
+    self.pollAlerts=function()
+        if not self.alert_pid then return end
+        if ffiUtil.isSubProcessDone(self.alert_pid) then
+            local ok,payload=pcall(ffiUtil.readAllFromFD,self.alert_fd)
+            self.alert_pid,self.alert_fd=nil,nil
+            local items={}
+            local count=ok and type(payload)=="string" and tonumber(payload:match("^OK\t(%d+)"))
+            if count then
+                for line in payload:gmatch("\n([^\n]+)") do
+                    local a,b,c,d,e,f=line:match("^(%d+)\t(%d+)\t([^\t]+)\t([^\t]+)\t([^\t]*)\t([^\t]*)$")
+                    if not a or #a~=12 or #b~=12 then done(false);return end
+                    items[#items+1]={a,b,c,d,e,f}
+                end
+                if #items~=math.min(3,count) then done(false);return end
+                self.alert_items,self.alert_count,self.alert_stamp=items,count,os.time()
+                done(true)
+            else done(false) end
+        elseif self.alert_polls>=25 then self:_cancelAlerts();done(false)
+        else self.alert_polls=self.alert_polls+1;UIManager:scheduleIn(1,self.pollAlerts) end
+    end
+    self.refreshAlerts=function()
+        if not self.panel_open or self.return_suspended or not self.preview.alerts or not self.preview.wifi or self.alert_pid then return end
+        if self:_wifiState()==false or self:_wifiConnected()==false then self.alert_failed=true;self:_queueAlerts(60);return end
+        local ok,pid,fd=pcall(ffiUtil.runInSubProcess,function(_,write_fd)
+            local success,result=pcall(fetchAlerts)
+            ffiUtil.writeToFD(write_fd,(success and result) or "ERROR",true)
+        end,true)
+        if not ok or type(pid)~="number" or pid<=0 or not fd then done(false);return end
+        self.alert_pid,self.alert_fd,self.alert_polls=pid,fd,0
+        UIManager:scheduleIn(1,self.pollAlerts)
+    end
+    self:_queueAlerts(8)
+end
+function DigitalClock:_showAlertDetails()
+    local active=self:_activeAlerts()
+    if #active==0 then return end
+    local function fmt(s) return s:sub(7,8).."/"..s:sub(5,6).."/"..s:sub(1,4).." "..s:sub(9,10)..":"..s:sub(11,12) end
+    local lines={"INMET · São Paulo (SP)","Última consulta: "..os.date("%d/%m %H:%M",self.alert_stamp or os.time())}
+    if self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false then lines[#lines+1]="Dados anteriores: consulte a fonte oficial para confirmar." end
+    for _,a in ipairs(active) do
+        lines[#lines+1]="\n"..a[3].." — "..a[4].."\nInício: "..fmt(a[1]).."\nFim: "..fmt(a[2]).."\nRiscos: "..a[5].."\nOrientações: "..a[6]
+    end
+    if self.alert_count>#active then lines[#lines+1]="Outros avisos podem existir. Consulte o portal oficial." end
+    lines[#lines+1]="\nFonte: avisos.inmet.gov.br\nNão substitui os avisos de emergência da Defesa Civil."
+    local ok,viewer=pcall(require,"ui/widget/textviewer")
+    if ok then UIManager:show(viewer:new{title="Avisos meteorológicos",text=table.concat(lines,"\n"),width=math.floor(self.dimen.w*0.9),height=math.floor(self.dimen.h*0.9)})
+    else UIManager:show(InfoMessage:new{text=table.concat(lines,"\n")}) end
+end
+
+function DigitalClock:_setupWeather()
+    self.weather_last = nil
+    self.weather_last_code = nil
+    self:_restoreWeatherCache()
+    self.wifi_waits = 0
+    self.weather_failed = function()
+        self:_markWeatherOffline()
+        self:_queueWeather(self.preview.eco and self:_weatherInterval() or WEATHER_RETRY)
+    end
+    self.pollWeather = function()
+        if not self.weather_pid then return end
+        if ffiUtil.isSubProcessDone(self.weather_pid) then
+            local ok, text = pcall(ffiUtil.readAllFromFD, self.weather_fd)
+            self.weather_pid, self.weather_fd = nil, nil
+            local code, label
+            if ok and type(text) == "string" then
+                local first = text:match("^[^\n]+") or ""
+                code, label = first:match("^(%d+)\t(.+)$")
+                if code and label then self:_parseForecast(text) end
+            end
+            if code and label then
+                self.weather_last = label
+                self.weather_last_code = tonumber(code)
+                self:_setWeatherText(label, self.weather_last_code)
+                self:_savePanelSettings("weather_cache", {payload=text, stamp=self.forecast_stamp or os.time()})
+                self:_queueWeather(self:_weatherInterval())
+            else
+                self.weather_failed()
+            end
+        elseif self.weather_polls >= 20 then
+            self:_cancelWeather()
+            self.weather_failed()
+        else
+            self.weather_polls = self.weather_polls + 1
+            UIManager:scheduleIn(1, self.pollWeather)
+        end
+    end
+    self.autoRefreshWeather = function()
+        if self.weather_pid or not self.panel_open or self.return_suspended or not self.preview.wifi then return end
+        if self:_wifiState()==false or self:_wifiConnected()==false then
+            if (self.wifi_waits or 0)>0 then
+                self.wifi_waits = self.wifi_waits-1
+                self:_queueWeather(2)
+            else
+                self.weather_failed()
+            end
+            return
+        end
+        self.wifi_waits = 0
+        local ok, pid, fd = pcall(ffiUtil.runInSubProcess, function(_, write_fd)
+            local success, text = pcall(fetchWeather)
+            ffiUtil.writeToFD(write_fd, (success and text) or "ERROR", true)
+        end, true)
+        if not ok or type(pid) ~= "number" or pid <= 0 or not fd then
+            self.weather_failed()
+            return
+        end
+        self.weather_pid, self.weather_fd = pid, fd
+        self.weather_polls = 0
+        UIManager:scheduleIn(1, self.pollWeather)
+    end
+    self:_queueWeather(self:_weatherDelay())
+end
+
+-- One pending timer at most; background weather/time refreshes do not reset it.
+function DigitalClock:_cancelReturnTimer()
+    if self.returnTimer then
+        UIManager:unschedule(self.returnTimer)
+        self.returnTimer = nil
+    end
+end
+
+function DigitalClock:_resetReturnTimer()
+    self:_cancelReturnTimer()
+    if self.magic_wizard or not self.panel_open or self.return_suspended or not self.preview or not self.preview.auto
+        or (self.page == 1 and not self.settings_open) then return end
+    local delay = self.preview.timeout
+    local callback
+    callback = function()
+        if self.returnTimer ~= callback then return end
+        self.returnTimer = nil
+        if not self.panel_open or self.return_suspended or not self.preview.auto then return end
+        self:_cancelMagicScan();self:_cancelMagicRefresh()
+        self.page, self.settings_open = 1, false
+        self:_panelRedraw()
+    end
+    self.returnTimer = callback
+    UIManager:scheduleIn(delay, callback)
+end
+
+function DigitalClock:setupAutoRefreshTime()
+    self:_setupWeather()
+    self:_setupAlerts()
+    -- Update the four individual digits on the next minute boundary.
+    self.autoRefreshTime = function()
+        logger.dbg("updating flip clock...", os.time())
+        local time_string = os.date("%H%M")
+        for index = 1, 4 do
+            self.time_digit_widgets[index]:setText(time_string:sub(index, index))
+        end
+        local alert_key = table.concat((function() local t={} for _,a in ipairs(self:_activeAlerts()) do t[#t+1]=a[3]..a[2] end return t end)(),"|")
+        local alert_changed = self.alert_key ~= alert_key
+        self.alert_key=alert_key
+        if self:_updateNightTheme() then
+            UIManager:setDirty(self, "full", self.dimen)
+        elseif alert_changed then
+            self:_panelRedraw()
+        else
+            UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.time_dimen or self.dimen)
+        end
+        UIManager:scheduleIn(61 - tonumber(os.date("%S")), self.autoRefreshTime)
+    end
+
+    self.autoRefreshDate = function()
+        logger.dbg("updating date...")
+        local text, icon = self:_getDateString()
+        self.date_band.icon = icon
+        self.date_band:setText(text)
+        UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.date_dimen or self.dimen)
+        UIManager:scheduleIn(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
+    end
+
+    self.autoCheckBatteryLevel = function()
+        logger.dbg("checking battery level...")
+        if self.bat_info_msg then
+            self.bat_info_msg:onTapClose()
+        end
+
+        if Device:hasBattery() then
+            local main_batt_lvl = self.powerd:getCapacity()
+            local is_charging
+            local batt_lvl
+
+            if Device:hasAuxBattery() and self.powerd:isAuxBatteryConnected() then
+                local aux_batt_lvl = self.powerd:getAuxCapacity()
+                is_charging = self.powerd:isAuxCharging()
+                batt_lvl = (main_batt_lvl + aux_batt_lvl) / 2
+            else
+                is_charging = self.powerd:isCharging()
+                batt_lvl = main_batt_lvl
+            end
+
+            if is_charging then
+                logger.dbg("showing battery indicator")
+                local battery_indicator = Notification:new{
+                    text = "⚡" .. batt_lvl .. "%",
+                    face = Font:getFace("cfont", 20),
+                    timeout = BATTERY_CHECK_INTERVAL,
+                }
+                UIManager:show(battery_indicator)
+            end
+
+            if not is_charging and batt_lvl < 20 then
+                self.bat_info_msg = InfoMessage:new{
+                    text = T("Please recharge your device. Battery level: %1%", batt_lvl)
+                }
+                UIManager:show(self.bat_info_msg)
+            end
+
+            UIManager:scheduleIn(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
+        end
+    end
+
+    -- Unschedule refresh functions when the clock closes or the device sleeps.
+    self.onCloseWidget = function()
+        self.panel_open = false
+        self:_cancelMagicRefresh()
+        self:_cancelMagicScan()
+        self:_cancelReturnTimer()
+        self:_startAutoSuspend()
+        self:_cancelWeather()
+        self:_cancelAlerts()
+        UIManager:unschedule(self.autoRefreshTime)
+        UIManager:unschedule(self.autoRefreshDate)
+        UIManager:unschedule(self.autoCheckBatteryLevel)
+    end
+    self.onSuspend = function()
+        self.return_suspended = true
+        self:_cancelMagicRefresh();self:_invalidateMagicStates()
+        self:_cancelMagicScan()
+        self:_cancelReturnTimer()
+        self:_cancelWeather()
+        self:_cancelAlerts()
+        UIManager:unschedule(self.autoRefreshTime)
+        UIManager:unschedule(self.autoRefreshDate)
+        UIManager:unschedule(self.autoCheckBatteryLevel)
+    end
+    self.onResume = function()
+        if not self.panel_open then return end
+        self.return_suspended = false
+        self:_resetReturnTimer()
+        self.wifi_waits = 0
+        self:_queueWeather(self:_weatherDelay())
+        self:_queueAlerts(8)
+        self.autoRefreshTime()
+        self.autoRefreshDate()
+        self.autoCheckBatteryLevel()
+        self:_startMagicRefresh()
+    end
+
+    -- Preserve the original minute, midnight and battery-check schedules.
+    UIManager:scheduleIn(61 - tonumber(os.date("%S")), self.autoRefreshTime)
+    UIManager:scheduleIn(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
+    UIManager:scheduleIn(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
+end
+
+function DigitalClock:onTapClose()
+    if not self.panel_open then return end
+    self:_startAutoSuspend()
+    UIManager:close(self)
+    return true
+end
+
+DigitalClock.onAnyKeyPressed = DigitalClock.onTapClose
+
+function DigitalClock:onShowDigitalClock()
+    DigitalClock:showClock()
+end
+
+-- Integrated screen preview. The original clock remains its own widget tree.
+function DigitalClock:_parseForecast(payload, stamp)
+    local f={hourly={},daily={}}
+    for line in payload:gmatch("[^\n]+") do
+        local a={}
+        for v in line:gmatch("[^|]+") do a[#a+1]=v end
+        if a[1]=="C" then f.current=a
+        elseif a[1]=="H" then f.hourly[#f.hourly+1]=a
+        elseif a[1]=="D" then f.daily[#f.daily+1]=a end
+    end
+    if f.current then self.forecast=f; self.forecast_stamp=stamp or os.time() end
+end
+
+-- Draw using a 1024x758 reference grid with integer physical coordinates.
+local function panelPainter(bb,ox,oy,w,h)
+    local sx,sy=w/1024,h/758
+    local black,white=Blitbuffer.COLOR_BLACK,Blitbuffer.COLOR_WHITE
+    local function rect(x,y,rw,rh,c)
+        local x0,y0=math.floor(x*sx),math.floor(y*sy)
+        local x1,y1=math.floor((x+rw)*sx),math.floor((y+rh)*sy)
+        if x1>x0 and y1>y0 then bb:paintRect(ox+x0,oy+y0,x1-x0,y1-y0,c or black) end
+    end
+    local function roundfill(x,y,rw,rh,r,c)
+        r=math.floor(math.min(r,rw/2,rh/2))
+        if r<1 then rect(x,y,rw,rh,c);return end
+        rect(x,y+r,rw,rh-2*r,c)
+        for j=0,r-1 do
+            local d=r-math.sqrt(math.max(0,r*r-(r-j-0.5)^2))
+            rect(x+d,y+j,rw-2*d,1,c)
+            rect(x+d,y+rh-1-j,rw-2*d,1,c)
+        end
+    end
+    local function frame(x,y,rw,rh,r,filled)
+        roundfill(x,y,rw,rh,r,black)
+        if not filled then roundfill(x+2,y+2,rw-4,rh-4,math.max(0,r-2),white) end
+    end
+    local function text(v,x,y,rw,rh,sz,bold,align,invert)
+        local widget,measure
+        sz=math.max(9,math.floor(sz*math.min(sx,sy)))
+        repeat
+            if widget then widget:free() end
+            widget=TextWidget:new{text=tostring(v or "—"),face=Font:getFace("cfont",sz),bold=bold or false,padding=0,fgcolor=invert and white or black}
+            measure=widget:getSize()
+            if (measure.w<=rw*sx and measure.h<=rh*sy) or sz<=9 then break end
+            sz=sz-1
+        until false
+        local offset=align=="left" and 0 or align=="right" and (rw*sx-measure.w) or (rw*sx-measure.w)/2
+        if measure.w<=rw*sx and measure.h<=rh*sy then
+            widget:paintTo(bb,ox+math.floor(x*sx+offset),oy+math.floor(y*sy+(rh*sy-measure.h)/2))
+        end
+        widget:free()
+    end
+    local function icon(name,x,y,size,invert)
+        local rows=ICONS[name] or ICONS.unknown
+        for i=1,#rows,3 do rect(x+rows[i]*size/32,y+rows[i+1]*size/32,rows[i+2]*size/32,size/32,invert and white or black) end
+    end
+    local function dot(cx,cy,r,filled)
+        roundfill(cx-r,cy-r,2*r,2*r,r,black)
+        if not filled then roundfill(cx-r+2,cy-r+2,2*r-4,2*r-4,r-2,white) end
+    end
+    return rect,frame,text,icon,dot
+end
+local function unit(v,u) return tonumber(v) and (v..(u or "")) or "—" end
+local function iconFor(code,day)
+    code=tonumber(code)
+    if not code then return "unknown" end
+    if code==0 and day=="0" then return "moon" end
+    return weatherIcon(code)
+end
+local function labelFor(code) return tonumber(code) and weatherDescription(tonumber(code)) or "—" end
+local function weekday(date)
+    local y,m,d=tostring(date):match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    if not y then return "—","—" end
+    local t=os.time{year=tonumber(y),month=tonumber(m),day=tonumber(d),hour=12}
+    return ({"Dom","Seg","Ter","Qua","Qui","Sex","Sáb"})[os.date("*t",t).wday],d.."/"..m
+end
+
+function DigitalClock:_paintDisplay(bb,x,y)
+    if not self.panel_open or not self[1] then return end
+    self.dimen.x,self.dimen.y=x,y
+    local rect,frame,text,icon,dot=panelPainter(bb,x,y,self.dimen.w,self.dimen.h)
+    local function header(weather)
+        local date=self:_getDateString():match("^[^\n]+")
+        text(date,28,15,weather and 605 or 850,50,27,false,"left")
+        if weather then
+            rect(655,20,2,44); icon("pin",675,23,36); text(WEATHER_CITY,718,15,170,50,26,true,"left"); rect(896,20,2,44)
+        end
+        text(os.date("%H:%M"),910,15,86,50,29,true,"right"); rect(24,78,976,2)
+    end
+    local function dots()
+        for i=1,4 do dot(452+(i-1)*40,733,8,self.page==i) end
+    end
+    rect(0,0,1024,758,Blitbuffer.COLOR_WHITE)
+    if self.settings_open then
+        header(false)
+        icon("gear",28,98,37);text("Configurações",80,90,560,55,34,true,"left")
+        local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
+        text(ok and tonumber(capacity) and (capacity.."%") or "—",850,90,146,55,29,true,"right")
+        local keys={"wifi","night","eco","auto","startup","alerts"}
+        local names={"Wi-Fi","Modo noturno","Economia","Retorno auto.","Inicialização auto.","Alertas do clima"}
+        local icons={"wifi","moon","leaf","clock","power","alert"}
+        for i=1,6 do
+            local xx=28+((i-1)%3)*328;local yy=147+math.floor((i-1)/3)*142;local on=self.preview[keys[i]]
+            if i==1 then
+                local state=self:_wifiState()
+                if state~=nil then on=state end
+            elseif i==2 then on=self.preview.night_mode ~= "day" end
+            frame(xx,yy,312,128,15,on);icon(icons[i],xx+16,yy+34,52,on)
+            text(names[i],xx+83,yy+20,217,44,24,true,"left",on)
+            local status = on and "Ativado" or "Desativado"
+            if i==1 then
+                local state=self:_wifiState()
+                if state==nil then status="Indisponível"
+                elseif state and self:_wifiConnected()==false then status="Sem conexão"
+                elseif not state and self.preview.wifi and (self.wifi_waits or 0)>0 then status="Conectando..." end
+            elseif i==2 then
+                status = self.preview.night_mode=="auto" and (self.night_active and "Auto. · Noite" or "Auto. · Dia")
+                    or (self.preview.night_mode=="night" and "Manual · Noite" or "Manual · Dia")
+            elseif i==6 then status=self:_alertStatus()
+            end
+            text(status,xx+83,yy+63,217,42,21,false,"left",on)
+        end
+        frame(28,438,968,112,15);icon("sun",47,450,31);text("Iluminação da tela",90,444,700,42,25,true,"left")
+        text(self.preview.brightness.."%",865,444,107,42,25,true,"right")
+        frame(49,491,54,43,8);text("−",49,491,54,43,30,true);frame(921,491,54,43,8);text("+",921,491,54,43,30,true)
+        rect(132,507,760,10,Blitbuffer.COLOR_GRAY);rect(132,507,760*self.preview.brightness/100,10);dot(132+760*self.preview.brightness/100,512,12,true)
+        local secs=self.preview.timeout;local label=secs==30 and "30 segundos" or secs==60 and "1 minuto" or (secs/60).." minutos"
+        for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
+            local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
+        end
+        rect(28,699,968,2);text("Preferências salvas automaticamente",28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("5A teste",860,707,136,40,20,false,"right")
+        return
+    end
+    if self.page==1 then
+        self[1]:paintTo(bb,x,y)
+        local active=self:_activeAlerts()
+        self.alert_hit=nil
+        if #active>0 then
+            local top=(self.time_dimen.y+self.time_dimen.h)*758/self.dimen.h
+            local bottom=self.date_dimen.y*758/self.dimen.h
+            local height=math.min(48,bottom-top-6)
+            if height>=18 then
+                local yy=top+(bottom-top-height)/2
+                local a=active[1]
+                frame(52,yy,920,height,8)
+                icon("alert",64,yy+3,math.min(32,height-6))
+                local old=self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false
+                text((old and "Aviso anterior · " or "INMET · ")..a[3].." · "..a[4].." · Toque",105,yy,850,height,23,true)
+                self.alert_hit={52,yy,920,height}
+            end
+        end
+        dots();return
+    end
+    if self.page==2 then
+        header(false);rect(666,116,2,519)
+        for i,l in ipairs(self.lights) do
+            local yy=140+(i-1)*169
+            frame(25,yy,620,140,16);icon("strip",44,yy+35,68);rect(125,yy+40,2,60);text(l.name,143,yy+24,165,48,29,true,"left");text(l.status or "A consultar",143,yy+73,165,32,17,false,"left")
+            frame(315,yy+35,58,70,11,l.on);icon("power",324,yy+50,40,l.on)
+            frame(391,yy+45,49,50,8);text("−",391,yy+45,49,50,30,true)
+            text(l.level==nil and "—" or (l.on and "~" or "")..l.level.."%",444,yy+45,103,50,29,true)
+            frame(551,yy+45,65,50,8);text("+",551,yy+45,65,50,30,true)
+        end
+        for i,name in ipairs({"Relaxar","Leitura","Filme","Dormir"}) do
+            local yy=120+(i-1)*132;local on=self.scene==i
+            frame(687,yy,312,115,17,on);icon(({"lotus","book","film","moon"})[i],710,yy+28,59,on);rect(787,yy+24,2,66,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,807,yy+30,176,55,29,true,"left",on)
+        end
+        rect(24,669,976,2);frame(24,675,150,35,8);text("Atualizar",24,675,150,35,19,true);frame(182,675,203,35,8);text(self.magic_tcp_poll and "Cancelar busca" or "Cadastrar fitas",182,675,203,35,19,true);frame(393,675,155,35,8);text("Consultar IP",393,675,155,35,19,true);text(self.magic_status or "Controle de iluminação",556,675,440,35,18,false,"right")
+    else
+        header(true)
+        local f=self.forecast or {hourly={},daily={}};local c=f.current or {}
+        if self.page==3 then
+            icon(iconFor(c[3],c[10]),35,132,240);rect(296,128,2,235);rect(677,128,2,235)
+            text(unit(c[2],"°C"),310,140,350,136,129,true);text(labelFor(c[3]),306,280,360,43,29,true);text("Sensação térmica: "..unit(c[6],"°C"),306,325,360,38,26,false)
+            icon("thermo",700,131,55);text("Máx: "..unit(c[5],"°C"),773,130,223,42,29,true,"left");text("Mín: "..unit(c[4],"°C"),773,171,223,42,29,true,"left")
+            icon("wind",700,235,55);text("Vento: "..unit(c[8]," km/h"),773,230,223,55,26,true,"left");icon("drop",700,306,55);text("Umidade: "..unit(c[7],"%"),773,303,223,55,26,true,"left")
+            rect(24,394,976,2)
+            local hours={};local day=os.date("%Y-%m-%d");local now=tonumber(os.date("%H"))
+            for _,v in ipairs(f.hourly) do if v[2]:sub(1,10)==day and tonumber(v[2]:sub(12,13)) and tonumber(v[2]:sub(12,13))>=now then hours[#hours+1]=v end end
+            if #hours==0 then text("Previsão por hora indisponível",24,445,976,120,28,true) end
+            for i=1,math.min(7,#hours) do
+                local v=hours[i];local xx=18+(i-1)*142;frame(xx,435,132,229,17);text(v[2]:sub(12,16),xx+4,445,124,55,32,true);icon(iconFor(v[4],v[5]),xx+25,504,82);text(unit(v[3],"°C"),xx+4,599,124,54,37,true)
+            end
+        else
+            icon("calendar",30,104,52);rect(99,103,2,53);text("Previsão do tempo – 7 dias",119,100,840,60,34,true,"left")
+            for i=1,7 do
+                local v=f.daily[i] or {};local xx=18+(i-1)*142;local wd,dt=weekday(v[2]);frame(xx,184,132,474,15)
+                text(wd,xx+4,195,124,45,32,true);text(dt,xx+4,240,124,35,25,false);icon(iconFor(v[5]),xx+22,283,88)
+                local desc=labelFor(v[5]);local a,b=desc:match("^(Parcialmente) (.+)$");if not a then a,b=desc:match("^(Pancadas) (.+)$") end
+                text(a or desc,xx+5,385,122,34,17,true);if b then text(b,xx+5,414,122,30,17,true) end
+                rect(xx+11,450,110,2);text("Máx: "..unit(v[4],"°C"),xx+4,461,124,45,22,true);text("Mín: "..unit(v[3],"°C"),xx+4,504,124,40,22,true);rect(xx+11,547,110,2);icon("drop",xx+19,577,33);text(unit(v[6],"%"),xx+56,572,70,45,27,true)
+            end
+        end
+        if not self.forecast_stamp then text("Aguardando dados meteorológicos",24,675,976,32,19,false)
+        elseif os.time()-self.forecast_stamp>self:_weatherInterval()+WEATHER_RETRY then text("Dados de "..os.date("%d/%m %H:%M",self.forecast_stamp),24,675,976,32,19,false) end
+    end
+    dots()
+end
+
+-- Invert only this widget after painting its complete normal layout.
+-- Do not toggle Screen night mode or alter KOReader's reader preferences.
+function DigitalClock:paintTo(bb,x,y)
+    if not self.panel_open or not self[1] then return end
+    self:_paintDisplay(bb,x,y)
+    if self.night_active then
+        bb:invertRect(x,y,self.dimen.w,self.dimen.h)
+    end
+end
+
+function DigitalClock:_panelRedraw()
+    UIManager:setDirty(self,"ui",self.dimen)
+end
+function DigitalClock:onPanelSwipe(_,ges)
+    if not self.panel_open then return end
+    local was_visible=self:_magicVisible()
+    ges=ges or _;local dir=ges and ges.direction
+    if dir=="south" then self.settings_open=true
+    elseif dir=="north" then self.settings_open=false
+    elseif not self.settings_open and dir=="west" then self.page=self.page%4+1
+    elseif not self.settings_open and dir=="east" then self.page=(self.page+2)%4+1 end
+    if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
+    elseif not was_visible then self:_startMagicRefresh() end
+    self:_resetReturnTimer()
+    self:_panelRedraw();return true
+end
+function DigitalClock:onPanelHold()
+    if self.panel_open then return self:onTapClose() end
+end
+function DigitalClock:onPanelTap(_,ges)
+    if not self.panel_open then return end
+    ges=ges or _;if not ges or not ges.pos then return true end
+    local x=(ges.pos.x-(self.dimen.x or 0))*1024/self.dimen.w
+    local y=(ges.pos.y-(self.dimen.y or 0))*758/self.dimen.h
+    local function inside(a,b,w,h) return x>=a and x<a+w and y>=b and y<b+h end
+    local was_visible=self:_magicVisible()
+    if self.settings_open then
+        if inside(585,704,265,50) then
+            local ok, service=pcall(dofile,"/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/service.lua")
+            if not ok or type(service)~="table" or type(service.check)~="function" then
+                UIManager:show(InfoMessage:new{text="Atualizador indisponível. Confira o plugin OTA no KOReader."})
+                return true
+            end
+            -- Close the display to cancel its timers and allow independent recovery.
+            self:onTapClose()
+            UIManager:scheduleIn(1,function() service.check() end)
+            return true
+        end
+        local before = {}
+        for k,v in pairs(self.preview) do before[k]=v end
+        local keys={"wifi","night","eco","auto","startup","alerts"}
+        for i,k in ipairs(keys) do
+            if inside(28+((i-1)%3)*328,147+math.floor((i-1)/3)*142,312,128) then
+                if k=="night" then
+                    local next_mode={auto="day",day="night",night="auto"}
+                    self.preview.night_mode=next_mode[self.preview.night_mode] or "auto"
+                    self.preview.night=self.preview.night_mode=="auto"
+                elseif k=="wifi" then
+                    local state=self:_wifiState()
+                    if state==nil then state=self.preview.wifi end
+                    local mgr=self:_networkManager()
+                    if self.preview.wifi and mgr and mgr.pending_connection then
+                        self.preview.wifi=false
+                    else
+                        self.preview.wifi=not state
+                    end
+                else
+                    self.preview[k]=not self.preview[k]
+                end
+            end
+        end
+        if inside(49,491,54,43) then self.preview.brightness=math.max(0,self.preview.brightness-10)
+        elseif inside(921,491,54,43) then self.preview.brightness=math.min(100,self.preview.brightness+10)
+        elseif inside(132,491,760,43) then self.preview.brightness=math.floor((x-132)/760*20+0.5)*5
+        elseif inside(48,615,436,49) then local a={[30]=60,[60]=120,[120]=300,[300]=30};self.preview.timeout=a[self.preview.timeout]
+        elseif inside(550,615,436,49) then local a={[15]=30,[30]=60,[60]=15};self.preview.interval=a[self.preview.interval]
+        elseif inside(440,699,144,59) then self.settings_open=false end
+        if self.preview.brightness ~= before.brightness then
+            if not self:_applyFrontlight(self.preview.brightness) then
+                self.preview.brightness = before.brightness
+                UIManager:show(InfoMessage:new{text="Não foi possível ajustar a iluminação frontal.", timeout=3})
+            end
+        end
+        -- A tap on Wi-Fi may request a reconnect even if the saved preference is already on.
+        if inside(28,147,312,128) then
+            if not self:_applyWifi(self.preview.wifi,true) then
+                self.preview.wifi=before.wifi
+                self:_queueWeather(self:_weatherDelay())
+                UIManager:show(InfoMessage:new{text="Não foi possível alterar o Wi-Fi.", timeout=3})
+            end
+        elseif self.preview.interval~=before.interval or self.preview.eco~=before.eco then
+            if not self.weather_pid then
+                local age = self.forecast_stamp and math.max(0,os.time()-self.forecast_stamp)
+                self:_queueWeather(age and math.max(1,self:_weatherInterval()-age) or 1)
+            end
+        end
+        if self.preview.alerts ~= before.alerts then
+            if self.preview.alerts then self.alert_failed=true;self:_queueAlerts(1) else self:_cancelAlerts() end
+        elseif self.preview.eco~=before.eco then self:_queueAlerts(1) end
+        for k,v in pairs(self.preview) do
+            if before[k] ~= v then
+                self:_savePanelSettings("preferences", self.preview)
+                break
+            end
+        end
+    elseif self.page==1 and self.alert_hit and #self:_activeAlerts()>0 and inside(self.alert_hit[1],self.alert_hit[2],self.alert_hit[3],self.alert_hit[4]) then
+        self:_showAlertDetails()
+    elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
+    elseif self.page==2 then
+        if inside(24,675,150,35) then
+            self:_resetReturnTimer();self:_startMagicRefresh();return true
+        elseif inside(182,675,203,35) then
+            if self.magic_tcp_poll then self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw() else self:_startMagicTCPScan() end;return true
+        elseif inside(393,675,155,35) then
+            self:_resetReturnTimer();self:_showMagicIPDialog();return true
+        end
+        for i,l in ipairs(self.lights) do
+            local yy=140+(i-1)*169
+            if inside(25,yy,285,140) then self:_showMagicRegistryDialog(i);return true end
+            if inside(315,yy+35,58,70) then self:_toggleMagicPower(i);return true end
+            if inside(391,yy+45,49,50) then self:_adjustMagicBrightness(i,-10);return true end
+            if inside(551,yy+45,65,50) then self:_adjustMagicBrightness(i,10);return true end
+        end
+        for i=1,4 do if inside(687,120+(i-1)*132,312,115) then
+            self:_showMagicSceneDialog(i);return true
+        end end
+    end
+    if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
+    elseif not was_visible then self:_startMagicRefresh() end
+    self:_resetReturnTimer()
+    if self:_updateNightTheme() then
+        UIManager:setDirty(self,"full",self.dimen)
+    else
+        self:_panelRedraw()
+    end
+    return true
+end
+
+return DigitalClock
