@@ -1,0 +1,74 @@
+--- a/ksd-main.lua
++++ b/ksd-main.lua
+@@ -593,2 +593,3 @@
+-    local cached = self.persistence:readSetting("weather_cache")
+-    if type(cached)
++    local ok,cached=pcall(self.persistence.readSetting,self.persistence,"weather_cache")
++    if not ok then logger.warn("Kindle Smart Display: weather cache read failed",cached);return end
++    if type(cached)
+@@ -599,2 +600,1 @@
+-    self:_parseForecast(cached.payload, cached.stamp)
+-    if not self.forecast then return end
++    if not self:_parseForecast(cached.payload,cached.stamp) then return end
+@@ -1850,1 +1850,1 @@
+-                if code and label then self:_parseForecast(text) end
++                if code and label and not self:_parseForecast(text) then code,label=nil,nil end
+@@ -2052,11 +2052,47 @@
+-function DigitalClock:_parseForecast(payload, stamp)
+-    local f={hourly={},daily={}}
+-    for line in payload:gmatch("[^\n]+") do
+-        local a={}
+-        for v in line:gmatch("[^|]+") do a[#a+1]=v end
+-        if a[1]=="C" then f.current=a
+-        elseif a[1]=="H" then f.hourly[#f.hourly+1]=a
+-        elseif a[1]=="D" then f.daily[#f.daily+1]=a end
+-    end
+-    if f.current then self.forecast=f; self.forecast_stamp=stamp or os.time() end
+-end
++function DigitalClock:_parseForecast(payload, stamp)
++    -- Validate the complete serialized forecast before replacing the last good one.
++    if type(payload)~="string" or #payload>65536 then return false end
++    stamp=stamp or os.time()
++    if type(stamp)~="number" or stamp~=stamp or stamp<=0 or stamp>os.time() then return false end
++    local head,body=payload:match("^([^\n]+)\n(.+)$")
++    if not head then return false end
++    local code,label=head:match("^(%d+)\t(.+)$")
++    if not code or #label>512 or label:find("[%c]") then return false end
++    local function numeric(v,optional)
++        if optional and v=="?" then return true end
++        local n=tonumber(v)
++        return n~=nil and n==n and n>-math.huge and n<math.huge
++    end
++    local function dateValid(v,hourly)
++        local y,m,day,h,min
++        if hourly then y,m,day,h,min=v:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d)$")
++        else y,m,day=v:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$") end
++        if not y then return false end
++        y,m,day=tonumber(y),tonumber(m),tonumber(day)
++        if m<1 or m>12 then return false end
++        local leap=y%4==0 and (y%100~=0 or y%400==0)
++        local lengths={31,leap and 29 or 28,31,30,31,30,31,31,30,31,30,31}
++        return day>=1 and day<=lengths[m] and (not hourly or (tonumber(h)<24 and tonumber(min)<60))
++    end
++    local f={hourly={},daily={}}
++    for line in (body.."\n"):gmatch("([^\n]*)\n") do
++        local a={}
++        for v in (line.."|"):gmatch("([^|]*)|") do a[#a+1]=v end
++        if a[1]=="C" then
++            if f.current or #a~=10 or tonumber(a[3])~=tonumber(code) then return false end
++            for i=2,10 do if not numeric(a[i],i>=6) then return false end end
++            f.current=a
++        elseif a[1]=="H" then
++            if #a~=5 or #f.hourly>=24 or not dateValid(a[2],true) then return false end
++            for i=3,5 do if not numeric(a[i],true) then return false end end
++            f.hourly[#f.hourly+1]=a
++        elseif a[1]=="D" then
++            if #a~=6 or #f.daily>=7 or not dateValid(a[2],false) then return false end
++            for i=3,6 do if not numeric(a[i],true) then return false end end
++            f.daily[#f.daily+1]=a
++        else return false end
++    end
++    if not f.current then return false end
++    self.forecast=f;self.forecast_stamp=stamp
++    return true
++end
