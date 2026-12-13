@@ -87,7 +87,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if (-not $ConfirmarManutencao) { throw 'Confirmacao explicita necessaria.' }
         $auditor = Join-Path $PSScriptRoot 'Auditar-Kindle.ps1'
         if ((Get-FileHash -LiteralPath $auditor -Algorithm SHA256).Hash.ToLowerInvariant() -cne '7357c2923f828d779616e3cb90807993937dbc134b2e5d32970bf58272c65949') { throw 'Auditor diferente da versao validada.' }
-        . $auditor
+        . $auditor -Drive $Drive
         Invoke-KsdMaintenance $Drive $Backup
     } catch {
         Write-Host ('RESULTADO: BLOQUEADO OU INCONCLUSIVO - '+$_.Exception.Message)
