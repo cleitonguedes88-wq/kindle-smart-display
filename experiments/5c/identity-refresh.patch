@@ -1,0 +1,56 @@
+--- a/ksd-main.lua
++++ b/ksd-main.lua
+@@ -1080,6 +1080,7 @@
+         l.last_error=err
+     end
+ end
++local magicPowerIdentity
+ function DigitalClock:_startMagicRefresh()
+     self:_cancelMagicRefresh()
+     self:_cancelMagicScan()
+@@ -1109,9 +1110,25 @@
+             self.magic_status=good.."/"..total.." OK · controle ativo"
+             self:_panelRedraw();return
+         end
+-        local state,err=queryMagicState(self.magic_registry[tostring(index)].ip)
++        local entry=self.magic_registry[tostring(index)]
++        local state,err
++        if magicMAC(entry.mac) then
++            state,err=queryMagicState(entry.ip,2.5)
++            if state and state.model==0x33 then
++                local verified,why=magicPowerIdentity(entry)
++                if not verified then state=nil;err=why end
++            end
++        else
++            err="MAC ausente. Recadastre a fita."
++        end
+         self:_applyMagicReading(index,state,err)
+-        if state and state.model==0x33 then good=good+1 end
++        if state and state.model==0x33 then
++            good=good+1
++        elseif not magicMAC(entry.mac) then
++            self.lights[index].status="Recadastre MAC"
++        elseif err=="MAC não confirmado. Confira IP e recadastre." or err=="Rede local diferente" then
++            self.lights[index].status="Identidade não confirmada"
++        end
+         self:_panelRedraw()
+         UIManager:scheduleIn(0.15,callback)
+     end
+@@ -1163,6 +1180,8 @@
+             if not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
+             local state=queryMagicState(entry.ip)
+             if not state or state.model~=0x33 then notice("IP não respondeu como modelo 0x33. Cadastro não alterado.");return end
++            local verified,why=magicPowerIdentity(entry)
++            if not verified then notice((why or "Identidade não confirmada").." Cadastro não alterado.");return end
+             if not self:_saveMagicRegistry(index,entry) then notice("Falha ao salvar cadastro.");return end
+             finish()
+         end}}},
+@@ -1214,7 +1233,7 @@
+ end
+ -- Power only: require registered MAC and matching on-link ARP before a write.
+ -- ARP is a local safety check, not cryptographic authentication.
+-local function magicPowerIdentity(entry)
++magicPowerIdentity=function(entry)
+     local ip=entry and privateMagicIP(entry.ip)
+     local mac=entry and magicMAC(entry.mac)
+     local route=magicSubnet()
