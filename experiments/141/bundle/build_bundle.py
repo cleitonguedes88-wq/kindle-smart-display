@@ -36,7 +36,8 @@ def lua_bytes(data):
     n = 0
     while True:
         equals = b"=" * n
-        if b"]" + equals + b"]" not in data:
+        closing = b"]" + equals + b"]"
+        if (data + closing).find(closing) == len(data):
             return b"[" + equals + b"[" + data + b"]" + equals + b"]"
         n += 1
 
@@ -57,10 +58,10 @@ def core(service, crypto):
         def replace(match):
             local, dep = (x.decode("ascii") for x in match.groups())
             expected = DEPENDENCIES.get(dep)
-            if expected != local or local not in available:
+            if expected not in available or local.lower() != expected.lower():
                 raise ValueError("unexpected module dependency: " + dep)
             # The dependency already exists in the enclosing lexical scope.
-            return b""
+            return b"" if local == expected else b"local " + local.encode() + b"=" + expected.encode() + b"\n"
         source = re.sub(rb'^local (\w+)=dofile\("experiments/141/([^"]+)"\)\n', replace, source, flags=re.M)
         if b"dofile(" in source or b'experiments/141/' in source:
             raise ValueError("runtime development path: " + path)

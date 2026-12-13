@@ -25,7 +25,9 @@ with tempfile.TemporaryDirectory(prefix="ksd-bundle-") as tmp:
     subprocess.run(["luajit", str(bundle)], check=True, timeout=10)
     preview = tmp/"preview.lua"
     preview.write_bytes(m.preview(stable.read_bytes(),embedded))
-    subprocess.run(["luajit","-e","assert(loadfile(arg[1])); os.exit(0)",str(preview)],check=True,timeout=10)
+    check = tmp/"check.lua"
+    check.write_text("assert(loadfile(arg[1]))\n")
+    subprocess.run(["luajit",str(check),str(preview)],check=True,timeout=10)
     fake = tmp/"service.lua";fake.write_bytes(fixture)
     out = tmp/"must-not-exist.lua"
     try:
