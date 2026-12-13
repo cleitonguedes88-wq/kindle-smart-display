@@ -74,7 +74,9 @@ function M.new(root,stateDir,ioOps,held)
         local e=entry(name)
         assert(held()==true,"lock not held")
         assert(type(b)=="string" and #b>0 and #b<=e[2],"write size invalid")
-        safe(e[1]);safe(e[1]..".ksd-tmp")
+        safe(e[1])
+        assert(safe(e[1]..".ksd-tmp")==nil,"legacy temporary exists; stop")
+        assert(safe(e[1]..".ksd-141-tmp")==nil,"transition temporary exists; stop")
         if name=="intent" then
             assert(not p.exists("intent"),"intent already exists")
         elseif name=="previous" then
