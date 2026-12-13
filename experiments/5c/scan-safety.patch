@@ -1,0 +1,141 @@
+--- a/ksd-main.lua
++++ b/ksd-main.lua
+@@ -1725,55 +1725,83 @@
+-function DigitalClock:_startMagicTCPScan()
+-    self:_cancelMagicRefresh();self:_cancelMagicScan()
+-    if not self:_magicVisible() or not self:_magicOnline() then
+-        UIManager:show(InfoMessage:new{text='Conecte o Kindle à rede Wi-Fi local.'});return
+-    end
+-    local route,err=magicSubnet()
+-    if not route then UIManager:show(InfoMessage:new{text=err..'. O cadastro manual continua disponível.'});return end
+-    local arp=magicARP(route)
+-    local candidates,seen={},{}
+-    local function add(ip) if not seen[ip] then seen[ip]=true;candidates[#candidates+1]=ip end end
+-    -- Prioritize known neighbors; then try the remaining addresses in the same /24.
+-    local prior={}
+-    for ip in pairs(arp) do prior[#prior+1]=ip end
+-    table.sort(prior,function(a,b)return tonumber(a:match('(%d+)$'))<tonumber(b:match('(%d+)$')) end)
+-    for _,ip in ipairs(prior) do add(ip) end
+-    for n=1,254 do add(route.prefix..n) end
+-    local results,idx={},0
+-    self.magic_status='Buscando 0/3';self:_panelRedraw();self:_resetReturnTimer()
+-    local poll
+-    poll=function()
+-        if self.magic_tcp_poll~=poll then return end
+-        if not self:_magicVisible() or not self:_magicOnline() then self:_cancelMagicTCPScan();return end
+-        local current=magicSubnet()
+-        if not current or current.iface~=route.iface or current.prefix~=route.prefix then
+-            self:_cancelMagicTCPScan();self:_panelRedraw();return
+-        end
+-        idx=idx+1
+-        local ip=candidates[idx]
+-        if ip then
+-            local state=queryMagicState(ip,0.65)
+-            if state and state.model==0x33 then
+-                local mac=magicARP(route)[ip]
+-                local duplicate=false
+-                for _,v in ipairs(results) do if v.mac==mac then duplicate=true;break end end
+-                if magicMAC(mac) and not duplicate then
+-                    results[#results+1]={ip=ip,mac=mac}
+-                    self.magic_status='Encontradas '..#results..'/3';self:_panelRedraw()
+-                end
+-            elseif idx%8==0 then
+-                self.magic_status='Busca '..idx..'/254 · '..#results..'/3';self:_panelRedraw()
+-            end
+-        end
+-        if #results>=3 or not ip or idx>=#candidates then
+-            self.magic_tcp_poll=nil;self:_resetReturnTimer()
+-            self.magic_status=#results..'/3 encontradas';self:_panelRedraw()
+-            if #results==3 then
+-                table.sort(results,function(a,b)return tonumber(a.ip:match('(%d+)$'))<tonumber(b.ip:match('(%d+)$')) end)
+-                self:_showMagicWizard(results,route)
+-            else UIManager:show(InfoMessage:new{text='Encontradas '..#results..' de 3. Confira se as três fitas estão energizadas e tente novamente. Cadastro anterior preservado.'}) end
+-            return
+-        end
+-        self:_resetReturnTimer();UIManager:scheduleIn(0.05,poll)
+-    end
+-    self.magic_tcp_poll=poll;UIManager:scheduleIn(0.1,poll)
+-end
++function DigitalClock:_startMagicTCPScan()
++    self:_cancelMagicRefresh();self:_cancelMagicScan()
++    if not self:_magicVisible() or not self:_magicOnline() then
++        UIManager:show(InfoMessage:new{text='Conecte o Kindle à rede Wi-Fi local.'});return
++    end
++    local route,err=magicSubnet()
++    if not route then UIManager:show(InfoMessage:new{text=err..'. O cadastro manual continua disponível.'});return end
++    local socket=require("socket")
++    local started=socket.gettime()
++    local deadline=started+120
++    local arp=magicARP(route)
++    local candidates,seen={},{}
++    local function add(ip)
++        if ip and privateMagicIP(ip)==ip and ip:sub(1,#route.prefix)==route.prefix and not seen[ip] then
++            seen[ip]=true;candidates[#candidates+1]=ip
++        end
++    end
++    for i=1,3 do
++        local entry=self.magic_registry[tostring(i)]
++        if entry then add(entry.ip) end
++    end
++    local prior={}
++    for ip in pairs(arp) do prior[#prior+1]=ip end
++    table.sort(prior,function(a,b)return tonumber(a:match('(%d+)$'))<tonumber(b:match('(%d+)$')) end)
++    for _,ip in ipairs(prior) do add(ip) end
++    for n=1,254 do add(route.prefix..n) end
++    local results,idx={},0
++    self.magic_status='Buscando 0/3';self:_panelRedraw();self:_resetReturnTimer()
++    local function remaining()
++        local now=socket.gettime()
++        if now<started then return 0 end
++        return deadline-now
++    end
++    local function stillScanning(poll)
++        if self.magic_tcp_poll~=poll then return false end
++        if not self:_magicVisible() or not self:_magicOnline() then
++            self:_cancelMagicTCPScan();return false
++        end
++        local current=magicSubnet()
++        if not current or current.iface~=route.iface or current.prefix~=route.prefix then
++            self:_cancelMagicTCPScan();self:_panelRedraw();return false
++        end
++        return true
++    end
++    local function finishScan(expired)
++        self.magic_tcp_poll=nil;self:_resetReturnTimer()
++        self.magic_status=#results..'/3 encontradas';self:_panelRedraw()
++        if #results==3 then
++            table.sort(results,function(a,b)return tonumber(a.ip:match('(%d+)$'))<tonumber(b.ip:match('(%d+)$')) end)
++            self:_showMagicWizard(results,route)
++        else
++            UIManager:show(InfoMessage:new{text=(expired and 'Tempo limite da busca. ' or '')..
++                'Encontradas '..#results..' de 3. Confira as fitas ou use Consultar IP. Cadastro anterior preservado.'})
++        end
++    end
++    local poll
++    poll=function()
++        if not stillScanning(poll) then return end
++        local left=remaining()
++        if left<=0 then finishScan(true);return end
++        idx=idx+1
++        local ip=candidates[idx]
++        if ip then
++            local state=queryMagicState(ip,math.min(0.65,left))
++            if not stillScanning(poll) then return end
++            if remaining()<=0 then finishScan(true);return end
++            if state and state.model==0x33 then
++                local mac=magicARP(route)[ip]
++                local duplicate=false
++                for _,v in ipairs(results) do if v.mac==mac then duplicate=true;break end end
++                if magicMAC(mac) and not duplicate then
++                    results[#results+1]={ip=ip,mac=mac}
++                    self.magic_status='Encontradas '..#results..'/3';self:_panelRedraw()
++                end
++            elseif idx%8==0 then
++                self.magic_status='Busca '..idx..'/254 · '..#results..'/3';self:_panelRedraw()
++            end
++        end
++        if #results>=3 or not ip or idx>=#candidates then finishScan(false);return end
++        self:_resetReturnTimer();UIManager:scheduleIn(0.05,poll)
++    end
++    self.magic_tcp_poll=poll;UIManager:scheduleIn(0.1,poll)
++end
