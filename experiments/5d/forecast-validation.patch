@@ -2,10 +2,10 @@
 +++ b/ksd-main.lua
 @@ -593,2 +593,3 @@
 -    local cached = self.persistence:readSetting("weather_cache")
--    if type(cached)
+-    if type(cached) ~= "table" or type(cached.payload) ~= "string"
 +    local ok,cached=pcall(self.persistence.readSetting,self.persistence,"weather_cache")
 +    if not ok then logger.warn("Kindle Smart Display: weather cache read failed",cached);return end
-+    if type(cached)
++    if type(cached) ~= "table" or type(cached.payload) ~= "string"
 @@ -599,2 +600,1 @@
 -    self:_parseForecast(cached.payload, cached.stamp)
 -    if not self.forecast then return end

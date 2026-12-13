@@ -9,3 +9,6 @@ Auditoria de ksd-main.lua: leitura de preferences fora de pcall podia interrompe
 
 ## Validação do clima e cache
 Execução 49139818128 aprovada: 12 casos de preferências e compilação LuaJIT. Novo forecast-validation.patch protege leitura do cache, valida formato completo do payload atual e armazenado antes de substituir previsão, limita registros a 24 horários e 7 dias, preserva campos opcionais '?' gerados pelo código existente, rejeita registros incompletos, datas inválidas e números não finitos. Resposta inválida segue fluxo de falha já existente, sem atualizar cache nem misturar carimbo antigo e rótulo novo. Permite ausência de linhas horárias/diárias quando resposta atual válida. Sem mudança visual ou de endpoint. Testes com parser e leitura de cache literais, adaptador simulado; integração do pollWeather revisada por código, sem teste real de rede/KOReader. Custo adicional R$ 0,00, sem publicação.
+
+### Correção do ensaio meteorológico
+Execução 49139985969 falhou antes da compilação/testes: primeiro hunk do patch tinha uma linha parcial em vez do contexto completo. Corrigido o hunk e conferidos todos os contextos/contagens de ambos os patches por aplicação em memória à base V1.3.0. Nova execução CI necessária; nenhuma alteração no pacote estável.
