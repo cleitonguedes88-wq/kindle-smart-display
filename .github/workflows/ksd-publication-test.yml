@@ -1,0 +1,94 @@
+name: KSD - Simulacao de publicacao
+
+on:
+  push:
+    branches:
+      - develop
+    paths:
+      - '.github/workflows/ksd-publication-test.yml'
+
+permissions: {}
+
+jobs:
+  publicacao-simulada:
+    name: Simular publicacao controlada
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: publication-test
+
+    steps:
+      - name: Simular publicacao OTA
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+
+          test "$GITHUB_REF" = "refs/heads/develop"
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf -- "$WORK"' EXIT
+          cd "$WORK"
+
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+          echo "OK - Commit identificado"
+
+          EXPECTED="536aa1a565affa090a0df1483f1051363bf9c3dcbdecbac517f82bb1dc29eaa9"
+
+          ACTUAL="$(openssl pkey -pubin -in ksd_public.pem -outform DER | openssl dgst -sha256 -r | cut -d ' ' -f 1)"
+
+          test "$ACTUAL" = "$EXPECTED"
+
+          echo "OK - Identidade da chave publica"
+
+          openssl dgst -sha256 \
+            -verify ksd_public.pem \
+            -signature ksd-manifest.sig \
+            ksd-manifest.txt
+
+          echo "OK - Assinatura do manifesto"
+
+          python3 - <<'PY'
+          import hashlib
+          import time
+          from pathlib import Path
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit("ERRO - " + message)
+
+          lines = Path("ksd-manifest.txt").read_text().splitlines()
+
+          require(lines[0] == "KSD-OTA-RELEASE-V1", "Formato invalido")
+
+          metadata = {}
+
+          for line in lines[1:]:
+              key, value = line.split("=", 1)
+              require(key not in metadata, "Campo duplicado")
+              metadata[key] = value
+
+          require(metadata["project"] == "kindle-smart-display", "Projeto incorreto")
+          require(metadata["channel"] == "stable", "Canal incorreto")
+          require(metadata["payload"] == "ksd-main.lua", "Payload incorreto")
+          require(int(metadata["expires"]) > time.time(), "Manifesto expirado")
+
+          content = Path("ksd-main.lua").read_bytes()
+
+          require(len(content) == int(metadata["size"]), "Tamanho incorreto")
+          require(hashlib.sha256(content).hexdigest() == metadata["sha256"], "SHA-256 incorreto")
+
+          print("OK - Tamanho e SHA-256")
+          print("OK - Manifesto dentro da validade")
+          print("Versao:", metadata["version"])
+          print("Sequencia:", metadata["sequence"])
+          PY
+
+          echo "SUCESSO - Simulacao de publicacao aprovada."
+          echo "Nenhuma atualizacao publicada."
+          echo "Nenhuma chave privada utilizada."
+          echo "Branch main preservada."
