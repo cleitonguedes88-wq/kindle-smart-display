@@ -72,6 +72,8 @@ jobs:
         shell: pwsh
         run: |
           git init
+          git config core.autocrlf false
+          git config core.eol lf
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$env:GITHUB_SHA"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           git checkout --detach FETCH_HEAD
