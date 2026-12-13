@@ -1,0 +1,25 @@
+name: KSD - Modelo de recuperacao 5B (sem publicacao)
+on:
+  push:
+    branches: [feature/ksd-fase-5b]
+permissions: {}
+jobs:
+  recovery-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Obter commit exato
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Testar modelo antigo e experimental
+        run: |
+          python3 -m unittest discover -s tests -p 'test_ota_recovery_model.py' -v
+          python3 -m unittest discover -s experiments/5b -p 'test_recovery_model.py' -v
+      - name: Conferir pacote estavel
+        run: |
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git 34e96bf3df7064215f7a9c6e8ded583d040bef12
+          git diff --exit-code FETCH_HEAD HEAD -- ksd-main.lua ksd-manifest.txt ksd-manifest.sig ksd_public.pem
