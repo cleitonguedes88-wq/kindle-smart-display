@@ -85,3 +85,97 @@ jobs:
           luajit -e 'assert(loadfile("ota-4d-main.lua"))'
           echo "OK - ota-4d-main.lua"
           echo "SUCESSO: Sintaxe Lua aprovada."
+
+
+
+  testes-funcionais:
+    name: Validar funcoes do Smart Display
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Obter arquivos do repositorio
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Instalar LuaJIT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
+
+      - name: Executar testes funcionais
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          source = Path("ksd-main.lua").read_text(encoding="utf-8")
+          functions = []
+
+          for name in ("weatherDescription", "privateMagicIP", "decodeMagicState"):
+              pattern = r"^local function " + name + r"\([^\n]*\)\n.*?^end[ \t]*$"
+              match = re.search(pattern, source, re.M | re.S)
+              if not match:
+                  raise SystemExit("Funcao nao encontrada: " + name)
+              functions.append(match.group(0))
+
+          prefix = """
+          local assert, print, ipairs = assert, print, ipairs
+          setfenv(1, {
+              type=type, tonumber=tonumber,
+              string=string, table=table
+          })
+          """
+
+          tests = """
+          assert(weatherDescription(0) == "Céu limpo")
+          assert(weatherDescription(3) == "Nublado")
+          assert(weatherDescription(65) == "Chuva")
+          assert(weatherDescription(99) == "Trovoadas")
+          assert(weatherDescription(100) == "Condição indefinida")
+          print("OK - Clima: 5/5")
+
+          assert(privateMagicIP(" 192.168.1.2 ") == "192.168.1.2")
+          assert(privateMagicIP("10.1.2.3") == "10.1.2.3")
+          assert(privateMagicIP("172.16.1.2") == "172.16.1.2")
+          assert(privateMagicIP("172.32.1.2") == nil)
+          assert(privateMagicIP("8.8.8.8") == nil)
+          assert(privateMagicIP("10.0.0.255") == nil)
+          assert(privateMagicIP("192.168.1.256") == nil)
+          print("OK - Enderecos IP: 7/7")
+
+          local packet = string.char(
+              0x81,0x33,0x23,0x61,0x23,0x01,0x00,
+              0x73,0xFF,0x00,0x0A,0x00,0xF0,0xC8
+          )
+
+          local state = assert(decodeMagicState(packet))
+          assert(state.on and state.model == 0x33
+              and state.r == 0 and state.g == 115
+              and state.b == 255)
+
+          assert(decodeMagicState(
+              packet:sub(1,13)..string.char(0)
+          ) == nil)
+
+          assert(decodeMagicState(packet:sub(1,10)) == nil)
+
+          print("OK - Magic Home: 3/3")
+          print("SUCESSO: 15 de 15 testes aprovados.")
+          """
+
+          script = prefix + "\n".join(functions) + "\n" + tests
+
+          subprocess.run(
+              ["luajit", "-"],
+              input=script,
+              text=True,
+              check=True,
+              timeout=30
+          )
+          PY
