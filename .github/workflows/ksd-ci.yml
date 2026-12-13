@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - develop
+      - hardening/ksd-fase-4e
   pull_request:
     branches:
       - main
@@ -26,39 +27,18 @@ jobs:
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
-      - name: Verificar tamanho e SHA-256
+      - name: Testar validador de manifestos
+        run: python3 -m unittest discover -s tests -p 'test_ota_manifest.py' -v
+
+      - name: Verificar manifestos e progressao OTA
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import hashlib
-          from pathlib import Path
-
-          packages = {
-              "ksd-manifest.txt": "ksd-main.lua",
-              "ota-4b-manifest.txt": "ota-4b-payload.txt",
-              "ota-4d-manifest.txt": "ota-4d-main.lua",
-          }
-
-          for manifest, payload in packages.items():
-              lines = Path(manifest).read_text().splitlines()
-              data = dict(line.split("=", 1) for line in lines[1:])
-
-              if data["payload"] != payload:
-                  raise SystemExit(f"ERRO: payload inesperado em {manifest}")
-
-              content = Path(payload).read_bytes()
-
-              if len(content) != int(data["size"]):
-                  raise SystemExit(f"ERRO: tamanho incorreto em {payload}")
-
-              actual = hashlib.sha256(content).hexdigest()
-
-              if actual != data["sha256"]:
-                  raise SystemExit(f"ERRO: SHA-256 incorreto em {payload}")
-
-              print(f"OK - {payload}: tamanho e SHA-256 validos")
-
-          print("SUCESSO: 3 de 3 pacotes aprovados.")
-          PY
+          set -euo pipefail
+          BASELINE="$(mktemp)"
+          trap 'rm -f -- "$BASELINE"' EXIT
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git refs/heads/main
+          git show FETCH_HEAD:ksd-manifest.txt > "$BASELINE"
+          python3 tests/validate_ota_manifest.py --baseline "$BASELINE"
 
   sintaxe-lua:
     name: Validar sintaxe LuaJIT

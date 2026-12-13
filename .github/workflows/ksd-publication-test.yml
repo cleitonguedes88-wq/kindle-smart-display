@@ -6,6 +6,15 @@ on:
       - develop
     paths:
       - '.github/workflows/ksd-publication-test.yml'
+      - '.github/workflows/ksd-ci.yml'
+      - '.github/workflows/ksd-signing-test.yml'
+      - 'ksd-main.lua'
+      - 'ksd-manifest.txt'
+      - 'ksd-manifest.sig'
+      - 'ksd_public.pem'
+      - 'tests/**'
+      - 'ota-4b-*'
+      - 'ota-4d-*'
 
 permissions: {}
 
@@ -57,41 +66,9 @@ jobs:
 
           echo "OK - Assinatura do manifesto"
 
-          python3 - <<'PY'
-          import hashlib
-          import time
-          from pathlib import Path
-
-          def require(condition, message):
-              if not condition:
-                  raise SystemExit("ERRO - " + message)
-
-          lines = Path("ksd-manifest.txt").read_text().splitlines()
-
-          require(lines[0] == "KSD-OTA-RELEASE-V1", "Formato invalido")
-
-          metadata = {}
-
-          for line in lines[1:]:
-              key, value = line.split("=", 1)
-              require(key not in metadata, "Campo duplicado")
-              metadata[key] = value
-
-          require(metadata["project"] == "kindle-smart-display", "Projeto incorreto")
-          require(metadata["channel"] == "stable", "Canal incorreto")
-          require(metadata["payload"] == "ksd-main.lua", "Payload incorreto")
-          require(int(metadata["expires"]) > time.time(), "Manifesto expirado")
-
-          content = Path("ksd-main.lua").read_bytes()
-
-          require(len(content) == int(metadata["size"]), "Tamanho incorreto")
-          require(hashlib.sha256(content).hexdigest() == metadata["sha256"], "SHA-256 incorreto")
-
-          print("OK - Tamanho e SHA-256")
-          print("OK - Manifesto dentro da validade")
-          print("Versao:", metadata["version"])
-          print("Sequencia:", metadata["sequence"])
-          PY
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git refs/heads/main
+          git show FETCH_HEAD:ksd-manifest.txt > "$WORK/baseline-manifest.txt"
+          python3 tests/validate_ota_manifest.py --baseline "$WORK/baseline-manifest.txt"
 
           echo "SUCESSO - Simulacao de publicacao aprovada."
           echo "Nenhuma atualizacao publicada."
