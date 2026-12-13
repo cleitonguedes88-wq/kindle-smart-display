@@ -33,3 +33,9 @@ Segunda alteração: cache do texto dos quatro dígitos inicializado na constru�
 ## Pintura — terceira rodada experimental
 
 Execução 49132615420 aprovada: 1.440 transições, setText 5.760 -> 1.611 (72,03% menos chamadas), e regressões anteriores aprovadas. Otimização seguinte: cache de offsets de cantos arredondados por raio, limitado a uma chamada de panelPainter. Mesmas operações de pintura, ordem, coordenadas e cores; sem cache de widgets, alteração de dirty regions ou redução presumida de refresh. Teste compara o traço completo de pintura em 60 cenários (quatro páginas e configurações, três tamanhos, dia/noite, com/sem dados), usando o layout do candidato e widgets simulados. Conta chamadas sqrt e confirma liberação dos widgets criados. Não representa renderização real, desempenho físico nem duração da bateria. Nenhuma instalação ou publicação.
+
+## Rede — quarta rodada experimental
+
+Execução 49132797627 aprovada: 60 traços de pintura equivalentes; chamadas sqrt 13.764 -> 3.000 (78,20% menos). Nenhuma medição física.
+
+Mudança proposta e implementada apenas no candidato: quando o KOReader informa explicitamente Wi-Fi desligado ou sem conexão, a checagem de disponibilidade dos alertas passa de 60 para 120 segundos somente em modo Economia; fora dele permanece em 60. Não muda consultas INMET com conexão (30/15 min), tempo limite de subprocesso, cache ou alertas exibidos. Na reconexão automática não observada por outro evento, a próxima checagem pode demorar até 120 s (até 60 s a mais); a habilitação manual e retomada já agendam em 8 s. O teste simula os callbacks reais de agendamento, recuperação, ausência de sobreposição, suspensão, fechamento e desligamento de alertas/Wi-Fi. Não é teste de conectividade real nem garantia de entrega de alertas. O modo Economia pode ser desligado para manter a checagem de 60 s. Não há publicação nem alteração do Kindle.

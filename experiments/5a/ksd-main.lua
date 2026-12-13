@@ -1804,7 +1804,13 @@ function DigitalClock:_setupAlerts()
     end
     self.refreshAlerts=function()
         if not self.panel_open or self.return_suspended or not self.preview.alerts or not self.preview.wifi or self.alert_pid then return end
-        if self:_wifiState()==false or self:_wifiConnected()==false then self.alert_failed=true;self:_queueAlerts(60);return end
+        if self:_wifiState()==false or self:_wifiConnected()==false then
+            self.alert_failed=true
+            -- Only when explicitly offline. Keep normal connected cadence,
+            -- and the existing immediate scheduling on manual Wi-Fi/resume.
+            self:_queueAlerts(self.preview.eco and 120 or 60)
+            return
+        end
         local ok,pid,fd=pcall(ffiUtil.runInSubProcess,function(_,write_fd)
             local success,result=pcall(fetchAlerts)
             ffiUtil.writeToFD(write_fd,(success and result) or "ERROR",true)

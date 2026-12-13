@@ -185,3 +185,55 @@ for _,size in ipairs({{1024,758},{800,600},{1200,900}}) do
 end
 assert(total_new<total_old,"no geometry improvement")
 print("OK paint: "..scenarios.." identical drawing traces; sqrt "..total_old.." -> "..total_new)
+
+-- Execute the real alert scheduler with fake time, Wi-Fi and subprocesses.
+local function alertSchedule(eco)
+    local scheduled,launches={},0
+    local env={DigitalClock={},UIManager={
+        unschedule=function(_,fn) scheduled[fn]=nil end,
+        scheduleIn=function(_,delay,fn) assert(not scheduled[fn],"duplicate callback");scheduled[fn]=delay end
+    },ffiUtil={
+        runInSubProcess=function() launches=launches+1;return 42,7 end,
+        isSubProcessDone=function()return true end,
+        readAllFromFD=function()return "OK\t0" end
+    }}
+    setmetatable(env,{__index=_G})
+    local code=extract(candidate,"function DigitalClock:_queueAlerts(delay)","function DigitalClock:_showAlertDetails()")
+    local f=assert(loadstring(code));setfenv(f,env);f()
+    local wifi,connected=false,false
+    local clock=setmetatable({panel_open=true,preview={eco=eco,alerts=true,wifi=true},
+        _wifiState=function()return wifi end,_wifiConnected=function()return connected end,
+        _panelRedraw=function()end},{__index=env.DigitalClock})
+    local function fire(fn,delay)
+        assert(scheduled[fn]==delay,"expected schedule "..delay)
+        scheduled[fn]=nil;fn()
+    end
+    clock:_setupAlerts()
+    fire(clock.refreshAlerts,8)
+    local offline=eco and 120 or 60
+    assert(scheduled[clock.refreshAlerts]==offline and launches==0 and clock.alert_failed)
+    wifi=true;connected=false
+    fire(clock.refreshAlerts,offline)
+    assert(scheduled[clock.refreshAlerts]==offline and launches==0)
+    wifi=true;connected=true
+    -- Manual Wi-Fi enable/resume already reschedules in eight seconds.
+    clock:_queueAlerts(8)
+    fire(clock.refreshAlerts,8)
+    assert(launches==1 and clock.alert_pid==42)
+    clock:_queueAlerts(8)
+    assert(not scheduled[clock.refreshAlerts],"no overlap")
+    fire(clock.pollAlerts,1)
+    assert(clock.alert_pid==nil and not clock.alert_failed and clock.alert_stamp)
+    assert(scheduled[clock.refreshAlerts]==(eco and 1800 or 900))
+    for _,field in ipairs({"alerts","wifi"}) do
+        clock.preview[field]=false;clock:_queueAlerts(1)
+        assert(not scheduled[clock.refreshAlerts]);clock.preview[field]=true
+    end
+    clock.return_suspended=true;clock:_queueAlerts(1)
+    assert(not scheduled[clock.refreshAlerts]);clock.return_suspended=false
+    clock.panel_open=false;clock:_queueAlerts(1)
+    assert(not scheduled[clock.refreshAlerts])
+    print("OK alerts: eco="..tostring(eco).."; offline="..offline.."s; connected="..(eco and 1800 or 900).."s; guards and reconnect")
+end
+alertSchedule(true)
+alertSchedule(false)
