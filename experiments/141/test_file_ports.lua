@@ -18,7 +18,7 @@ local ops={
  mode=function(path)return lfs.symlinkattributes(path,"mode")end,
  read=function(path,n)local f=assert(io.open(path,"rb"));local b=f:read(n+1);assert(f:close());assert(b and #b<=n);return b end,
  put=function(path,b)writes=writes+1;raw(path..".ksd-tmp",b);assert(os.rename(path..".ksd-tmp",path))end,
- hash=function(b)return ({old="4eab746cf8040714864674cca6f6fd0748340e77d3a6c3971c83e8628132a993",new="46bc0257c1ad160b9659d85a9d9e8fc1721a074ac7915639612b2e2678ad3507"})[b]or"bad"end,
+ hash=function(b)return ({old="4eab746cf8040714864674cca6f6fd0748340e77d3a6c3971c83e8628132a993",new="a6041927147be7fcb42a002f98e42ea03fa2aa80d1d4098292ed7624e3ffb35b"})[b]or"bad"end,
  decodeState=function(b)assert(b=="state");return {highest=14}end,
 }
 local p=M.new(root,state,ops,function()return held end)

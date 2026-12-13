@@ -5,7 +5,7 @@ local M={}
 local gate=dofile("experiments/141/boot_gate.lua")
 local BASE="6f95bb47ba2873f3b3d2cda3e0027b3933c1c5de991c2669aa8dfe98d5d6c625"
 local OLD="4eab746cf8040714864674cca6f6fd0748340e77d3a6c3971c83e8628132a993"
-local NEW="46bc0257c1ad160b9659d85a9d9e8fc1721a074ac7915639612b2e2678ad3507"
+local NEW="a6041927147be7fcb42a002f98e42ea03fa2aa80d1d4098292ed7624e3ffb35b"
 M.BASE,M.OLD,M.NEW=BASE,OLD,NEW
 local function digest(s)
     return type(s)=="string" and #s==64 and not s:find("[^0-9a-f]")
@@ -121,6 +121,50 @@ function M.reviewCompletion(p,bytes)
         same(first,again)
         assert(after==current and status==lastStatus and p.lockHeld()==true,"completion changed")
         return {status="manual_reenable_review",manifestTime=status,writeAuthorized=false}
+    end)
+end
+-- Post-restart diagnostic of the existing cache, not an executable loader.
+local NAME="ksd_ota_validacao"
+local PATH="/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/service.lua"
+local function knownPath(v)
+    return v=="plugins/"..NAME..".koplugin" or
+           v=="/mnt/us/koreader/plugins/"..NAME..".koplugin"
+end
+local function activeModule(p)
+    assert(p.singleInstance()==true,"single instance not proven")
+    local settings,l=p.disabledSettings(),p.loaderState()
+    assert(type(settings)=="table" and settings[NAME]==nil,"plugin not enabled")
+    assert(type(l)=="table" and type(l.enabled_plugins)=="table" and type(l.disabled_plugins)=="table" and type(l.loaded_plugins)=="table","loader unproven")
+    local count=0
+    for _,v in pairs(l.enabled_plugins) do
+        assert(type(v)=="table","invalid plugin list")
+        if v.name==NAME then assert(knownPath(v.path),"unexpected plugin path");count=count+1 end
+    end
+    for _,v in pairs(l.disabled_plugins) do assert(type(v)=="table" and v.name~=NAME,"plugin disabled") end
+    assert(count==1 and type(l.loaded_plugins[NAME])=="table" and knownPath(l.loaded_plugins[NAME].path),"plugin not instantiated")
+    local svc=p.cachedService()
+    assert(type(svc)=="table" and type(svc.inspectStartup)=="function","new startup API unavailable")
+    local source=debug.getinfo(svc.inspectStartup,"S")
+    assert(source and source.source=="@"..PATH,"unexpected runtime source")
+    return svc
+end
+function M.reviewLoaded(p,bytes)
+    return locked(p,function()
+        assert(p.hash(p.read("service"))==NEW,"new service absent")
+        local q=gatePort(p,bytes,true)
+        assert(gate.assertBinding(q)==true,"binding rejected")
+        local first,current,status=snapshot(p,bytes,true)
+        assert(p.hash(current)==NEW,"service not replaced")
+        local svc=activeModule(p)
+        local evidence=svc.inspectStartup()
+        assert(type(evidence)=="table" and evidence.component=="KSD-OTA-141-SESSION-V1"
+            and evidence.highest==14 and evidence.active==first.active
+            and evidence.backup==BASE and evidence.pending=="-" and evidence.service==NEW,"runtime evidence mismatch")
+        assert(activeModule(p)==svc and gate.assertBinding(q)==true,"runtime changed")
+        local again,after,lastStatus=snapshot(p,bytes,true)
+        same(first,again)
+        assert(after==current and status==lastStatus and p.lockHeld()==true,"post-startup state changed")
+        return {status="startup_review_ok",manifestTime=status,writeAuthorized=false}
     end)
 end
 return M

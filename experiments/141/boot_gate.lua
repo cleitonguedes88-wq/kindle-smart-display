@@ -74,12 +74,16 @@ function M.prepare(p,confirmed)
         return "reboot_required"
     end)
 end
-function M.assertReady(p)
+function M.assertBinding(p)
     local id,expected=decode(p.readIntent())
     local current=p.readBootId()
     assert(boot(current) and current~=id,"full device reboot required")
     local b=binding(p)
     assert(encode(id,b)==encode(id,expected),"transition binding changed")
+    return true
+end
+function M.assertReady(p)
+    assert(M.assertBinding(p)==true,"binding rejected")
     assert(M.loaderInactive(p.disabledSettings(),p.loaderState(),p.cachedService()),"legacy loader active or unproven")
     -- Independent current-instance exclusion remains an adapter requirement.
     assert(p.singleInstance()==true,"exclusive process not proven")

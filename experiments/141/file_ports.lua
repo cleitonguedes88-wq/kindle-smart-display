@@ -6,7 +6,7 @@
 local M={}
 local BASE="ec054a70f26dac9fb1e6ef7e86607c5de4f612f85dc69cd0ebf6701f80cb5287"
 local OLD="4eab746cf8040714864674cca6f6fd0748340e77d3a6c3971c83e8628132a993"
-local NEW="46bc0257c1ad160b9659d85a9d9e8fc1721a074ac7915639612b2e2678ad3507"
+local NEW="a6041927147be7fcb42a002f98e42ea03fa2aa80d1d4098292ed7624e3ffb35b"
 local MAX=1048576
 local function pathOK(p)
     if type(p)~="string" or p:sub(1,1)~="/" or #p<2 or p:sub(-1)=="/" or p:find("//",1,true) or p:find("%c") then return false end
