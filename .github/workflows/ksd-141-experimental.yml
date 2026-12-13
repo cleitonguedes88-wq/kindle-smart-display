@@ -44,6 +44,7 @@ jobs:
           python3 experiments/141/lock_probe/test_exact_probe.py
           DURABLE_TEST="$(mktemp -d /tmp/ksd-durable.XXXXXXXX)"
           (trap 'rm -rf -- "$DURABLE_TEST"' EXIT; luajit experiments/141/test_durable_put.lua "$DURABLE_TEST")
+          python3 experiments/141/write_probe/test_exact_probe.py
           luajit experiments/141/probe/test_probe.lua
           python3 -m py_compile experiments/141/probe/build_probe.py
       - name: Preservar arquivos de producao
