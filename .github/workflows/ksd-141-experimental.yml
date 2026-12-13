@@ -41,6 +41,7 @@ jobs:
           luajit experiments/141/test_process_census.lua
           python3 experiments/141/run_process_census_check.py
           python3 experiments/141/run_native_lock_check.py
+          python3 experiments/141/lock_probe/test_exact_probe.py
           luajit experiments/141/probe/test_probe.lua
           python3 -m py_compile experiments/141/probe/build_probe.py
       - name: Preservar arquivos de producao
