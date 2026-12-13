@@ -72,3 +72,12 @@ Pendências e critérios de aceitação:
 7. **Limites dos testes:** os testes funcionais extraem funções Lua isoladas; não executam o KOReader completo. Testes de falha criptográfica em computador não comprovam comportamento do atualizador no Kindle.
 
 Nenhuma alteração de código, workflow, manifesto, chave ou regra de proteção foi feita nesta revisão. O PR #2 deve permanecer em rascunho enquanto as pendências relevantes à integração forem avaliadas. Qualquer alteração futura dos workflows deve ser desenvolvida e testada fora de main, sem alterar a versão estável.
+
+## Evidências do reforço isolado — 13/12/2026
+
+- Branch de trabalho: hardening/ksd-fase-4e; PR #2 preservado no SHA 609cdb0.
+- Commit 49621f2: validador Python de manifestos, sete grupos de testes unitários (com subcasos), validação de sequência contra main e ampliação dos gatilhos. [CI aprovado, 6/6 jobs](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/49124823479).
+- Commit 18f249a: adiciona verificação da assinatura da referência publicada e habilita a simulação explicitamente na branch isolada, mantendo o ambiente publication-test e a aprovação humana. Novas execuções: [CI](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/49125072498) e [simulação](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/49125072500). Não considerar aprovadas sem conferir suas conclusões.
+- A progressão verifica apenas a referência publicada na main; não representa a sequência persistida em cada Kindle. A validação do base_sha256 verifica formato, não compatibilidade com o payload instalado. Renovação de manifesto alterado exige sequência superior nesta política proposta. Confirmar compatibilidade com o carregador antes de integração.
+- O gatilho da branch isolada é específico para esta validação; revisar sua necessidade antes da integração definitiva. Não relaxar a proteção do ambiente para permitir uma simulação.
+- Registros anteriores: OTA 4A, 7/7 testes físicos reportados; OTA 4C, backup e recuperação simulada; OTA 4D, instalação de V1.0 para V1.0.1 e restauração de V1.0 reportadas. Última versão instalada relatada anteriormente: V1.1.1. Não confundir com o pacote remoto V1.3.0. A revisão do carregador efetivamente instalado e a interrupção durante instalação continuam pendentes. Não foi localizada uma cópia verificável do ZIP OTA 4D nesta revisão.
