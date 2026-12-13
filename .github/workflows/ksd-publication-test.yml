@@ -1,0 +1,79 @@
+name: KSD - Simulacao de publicacao
+
+on:
+  push:
+    branches:
+      - develop
+    paths:
+      - '.github/workflows/ksd-publication-test.yml'
+      - '.github/workflows/ksd-ci.yml'
+      - '.github/workflows/ksd-signing-test.yml'
+      - 'ksd-main.lua'
+      - 'ksd-manifest.txt'
+      - 'ksd-manifest.sig'
+      - 'ksd_public.pem'
+      - 'tests/**'
+      - 'ota-4b-*'
+      - 'ota-4d-*'
+
+permissions: {}
+
+jobs:
+  testes-obrigatorios:
+    name: Executar testes obrigatorios KSD
+    uses: ./.github/workflows/ksd-ci.yml
+
+  publicacao-simulada:
+    needs: testes-obrigatorios
+    name: Simular publicacao controlada
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: publication-test
+
+    steps:
+      - name: Simular publicacao OTA
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+
+          test "$GITHUB_REF" = "refs/heads/develop"
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf -- "$WORK"' EXIT
+          cd "$WORK"
+
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+          echo "OK - Commit identificado"
+
+          EXPECTED="536aa1a565affa090a0df1483f1051363bf9c3dcbdecbac517f82bb1dc29eaa9"
+
+          ACTUAL="$(openssl pkey -pubin -in ksd_public.pem -outform DER | openssl dgst -sha256 -r | cut -d ' ' -f 1)"
+
+          test "$ACTUAL" = "$EXPECTED"
+
+          echo "OK - Identidade da chave publica"
+
+          openssl dgst -sha256 \
+            -verify ksd_public.pem \
+            -signature ksd-manifest.sig \
+            ksd-manifest.txt
+
+          echo "OK - Assinatura do manifesto"
+
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git refs/heads/main
+          echo "Baseline main: $(git rev-parse FETCH_HEAD)"
+          git show FETCH_HEAD:ksd-manifest.txt > "$WORK/baseline-manifest.txt"
+          git show FETCH_HEAD:ksd-manifest.sig > "$WORK/baseline-manifest.sig"
+          openssl dgst -sha256 -verify ksd_public.pem -signature "$WORK/baseline-manifest.sig" "$WORK/baseline-manifest.txt"
+          python3 tests/validate_ota_manifest.py --baseline "$WORK/baseline-manifest.txt"
+
+          echo "SUCESSO - Simulacao de publicacao aprovada."
+          echo "Nenhuma atualizacao publicada."
+          echo "Nenhuma chave privada utilizada."
+          echo "Branch main preservada."

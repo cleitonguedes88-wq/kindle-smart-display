@@ -1,0 +1,528 @@
+
+name: KSD - Testes automatizados
+
+on:
+  workflow_call:
+  push:
+    branches:
+      - develop
+      - hardening/ksd-fase-4e
+  pull_request:
+    branches:
+      - main
+permissions: {}
+
+jobs:
+  integridade-ota:
+    name: Validar integridade OTA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Obter arquivos do repositorio
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Testar validador de manifestos
+        run: python3 -m unittest discover -s tests -p 'test_ota_*.py' -v
+
+      - name: Verificar manifestos e progressao OTA
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASELINE="$(mktemp -d)"
+          trap 'rm -rf -- "$BASELINE"' EXIT
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git refs/heads/main
+          echo "Baseline main: $(git rev-parse FETCH_HEAD)"
+          git show FETCH_HEAD:ksd-manifest.txt > "$BASELINE/manifest.txt"
+          git show FETCH_HEAD:ksd-manifest.sig > "$BASELINE/manifest.sig"
+          openssl dgst -sha256 -verify ksd_public.pem -signature "$BASELINE/manifest.sig" "$BASELINE/manifest.txt"
+          python3 tests/validate_ota_manifest.py --baseline "$BASELINE/manifest.txt"
+
+  sintaxe-lua:
+    name: Validar sintaxe LuaJIT
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Obter arquivos do repositorio
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Instalar LuaJIT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
+          luajit -v
+
+      - name: Validar sintaxe dos arquivos Lua
+        run: |
+          set -eu
+          luajit -e 'assert(loadfile("ksd-main.lua"))'
+          echo "OK - ksd-main.lua"
+          luajit -e 'assert(loadfile("ota-4d-main.lua"))'
+          echo "OK - ota-4d-main.lua"
+          echo "SUCESSO: Sintaxe Lua aprovada."
+
+
+
+  testes-funcionais:
+    name: Validar funcoes do Smart Display
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Obter arquivos do repositorio
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Instalar LuaJIT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
+
+      - name: Executar testes funcionais
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          source = Path("ksd-main.lua").read_text(encoding="utf-8")
+          functions = []
+
+          for name in ("weatherDescription", "privateMagicIP", "decodeMagicState"):
+              pattern = r"^local function " + name + r"\([^\n]*\)\n.*?^end[ \t]*$"
+              match = re.search(pattern, source, re.M | re.S)
+              if not match:
+                  raise SystemExit("Funcao nao encontrada: " + name)
+              functions.append(match.group(0))
+
+          prefix = """
+          local assert, print, ipairs = assert, print, ipairs
+          setfenv(1, {
+              type=type, tonumber=tonumber,
+              string=string, table=table
+          })
+          """
+
+          tests = """
+          assert(weatherDescription(0) == "Céu limpo")
+          assert(weatherDescription(3) == "Nublado")
+          assert(weatherDescription(65) == "Chuva")
+          assert(weatherDescription(99) == "Trovoadas")
+          assert(weatherDescription(100) == "Condição indefinida")
+          print("OK - Clima: 5/5")
+
+          assert(privateMagicIP(" 192.168.1.2 ") == "192.168.1.2")
+          assert(privateMagicIP("10.1.2.3") == "10.1.2.3")
+          assert(privateMagicIP("172.16.1.2") == "172.16.1.2")
+          assert(privateMagicIP("172.32.1.2") == nil)
+          assert(privateMagicIP("8.8.8.8") == nil)
+          assert(privateMagicIP("10.0.0.255") == nil)
+          assert(privateMagicIP("192.168.1.256") == nil)
+          print("OK - Enderecos IP: 7/7")
+
+          local packet = string.char(
+              0x81,0x33,0x23,0x61,0x23,0x01,0x00,
+              0x73,0xFF,0x00,0x0A,0x00,0xF0,0xC8
+          )
+
+          local state = assert(decodeMagicState(packet))
+          assert(state.on and state.model == 0x33
+              and state.r == 0 and state.g == 115
+              and state.b == 255)
+
+          assert(decodeMagicState(
+              packet:sub(1,13)..string.char(0)
+          ) == nil)
+
+          assert(decodeMagicState(packet:sub(1,10)) == nil)
+
+          print("OK - Magic Home: 3/3")
+          print("SUCESSO: 15 de 15 testes aprovados.")
+          """
+
+          script = prefix + "\n".join(functions) + "\n" + tests
+
+          subprocess.run(
+              ["luajit", "-"],
+              input=script,
+              text=True,
+              check=True,
+              timeout=30
+          )
+          PY
+
+
+
+  seguranca-ota:
+    name: Validar seguranca OTA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Obter arquivos do repositorio
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Executar testes de seguranca
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          public = Path("ksd_public.pem").resolve()
+          expected = "536aa1a565affa090a0df1483f1051363bf9c3dcbdecbac517f82bb1dc29eaa9"
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit("ERRO: " + message)
+
+          der = subprocess.check_output([
+              "openssl", "pkey", "-pubin",
+              "-in", str(public), "-outform", "DER"
+          ])
+
+          require(
+              hashlib.sha256(der).hexdigest() == expected,
+              "Chave publica diferente da referencia"
+          )
+
+          print("OK - Identidade da chave publica")
+
+          packages = {
+              "ksd-manifest": "ksd-main.lua",
+              "ota-4b-manifest": "ota-4b-payload.txt",
+              "ota-4d-manifest": "ota-4d-main.lua",
+          }
+
+          total = 0
+
+          with tempfile.TemporaryDirectory() as directory:
+              tmp = Path(directory)
+              key = tmp / "test-private.pem"
+              message = tmp / "message.txt"
+              signature = tmp / "signature.sig"
+              foreign = tmp / "foreign.sig"
+
+              subprocess.run([
+                  "openssl", "genpkey",
+                  "-algorithm", "RSA",
+                  "-pkeyopt", "rsa_keygen_bits:3072",
+                  "-out", str(key)
+              ], check=True, capture_output=True)
+
+              def verify(data, sig):
+                  message.write_bytes(data)
+                  signature.write_bytes(sig)
+
+                  result = subprocess.run([
+                      "openssl", "dgst", "-sha256",
+                      "-verify", str(public),
+                      "-signature", str(signature),
+                      str(message)
+                  ], capture_output=True)
+
+                  require(
+                      result.returncode in (0, 1),
+                      "Erro inesperado no OpenSSL"
+                  )
+                  return result.returncode == 0
+
+              for name, payload in packages.items():
+                  original = Path(name + ".txt").read_bytes()
+                  sig = Path(name + ".sig").read_bytes()
+                  content = Path(payload).read_bytes()
+
+                  metadata = dict(
+                      line.split("=", 1)
+                      for line in original.decode().splitlines()[1:]
+                  )
+
+                  def valid_payload(data):
+                      return (
+                          metadata["payload"] == payload
+                          and len(data) == int(metadata["size"])
+                          and hashlib.sha256(data).hexdigest()
+                          == metadata["sha256"]
+                      )
+
+                  require(valid_payload(content),
+                          name + ": pacote original invalido")
+
+                  require(verify(original, sig),
+                          name + ": assinatura original invalida")
+                  total += 1
+
+                  require(not verify(original + b"X", sig),
+                          name + ": manifesto adulterado aceito")
+                  total += 1
+
+                  altered = bytes([sig[0] ^ 1]) + sig[1:]
+                  require(not verify(original, altered),
+                          name + ": assinatura adulterada aceita")
+                  total += 1
+
+                  message.write_bytes(original)
+
+                  subprocess.run([
+                      "openssl", "dgst", "-sha256",
+                      "-sign", str(key),
+                      "-out", str(foreign),
+                      str(message)
+                  ], check=True, capture_output=True)
+
+                  require(not verify(original, foreign.read_bytes()),
+                          name + ": chave desconhecida aceita")
+                  total += 1
+
+                  changed = bytes([content[0] ^ 1]) + content[1:]
+                  require(not valid_payload(changed),
+                          name + ": hash adulterado aceito")
+                  total += 1
+
+                  require(not valid_payload(content + b"X"),
+                          name + ": tamanho incorreto aceito")
+                  total += 1
+
+                  print("OK - " + name + ": 6/6")
+
+          require(total == 18, "Quantidade incorreta de testes")
+          print("SUCESSO: 18 de 18 testes de seguranca aprovados.")
+          PY
+
+
+
+  testes-regressao:
+    name: Validar regressoes do Smart Display
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Obter arquivos do repositorio
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Instalar LuaJIT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
+
+      - name: Executar testes de regressao
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          source = Path("ksd-main.lua").read_text(encoding="utf-8")
+
+          names = (
+              "defaultPreferences",
+              "privateMagicIP",
+              "magicMAC",
+              "cleanMagicRegistry",
+              "magicBrightnessTarget",
+              "magicBrightnessPacket",
+              "sceneByte",
+              "cleanMagicScenes",
+          )
+
+          functions = []
+
+          for name in names:
+              pattern = r"^local function " + name + r"\([^\n]*\)\n.*?^end[ \t]*$"
+              match = re.search(pattern, source, re.M | re.S)
+              if not match:
+                  raise SystemExit("Funcao nao encontrada: " + name)
+              functions.append(match.group(0))
+
+          prefix = """
+          local assert, print = assert, print
+          setfenv(1, {
+              type=type, tonumber=tonumber,
+              tostring=tostring, math=math,
+              string=string, table=table
+          })
+          """
+
+          tests = """
+          local p = defaultPreferences()
+
+          assert(p.wifi and p.night and p.eco
+              and p.auto and p.startup and p.alerts)
+          assert(p.brightness == 30
+              and p.timeout == 60 and p.interval == 30)
+          assert(p.night_mode == "auto")
+          print("OK - Configuracoes: 3/3")
+
+          assert(magicMAC("02:00:00:00:00:01")
+              == "020000000001")
+          assert(magicMAC("FFFFFFFFFFFF") == nil
+              and magicMAC("000000000000") == nil)
+
+          local registry = cleanMagicRegistry({
+              ["1"] = {
+                  ip="192.168.1.10", mac="020000000001"
+              },
+              ["2"] = {
+                  ip="192.168.1.10", mac="020000000002"
+              },
+              ["3"] = {
+                  ip="192.168.1.11", mac="020000000001"
+              }
+          })
+
+          assert(registry["1"]
+              and not registry["2"]
+              and not registry["3"])
+
+          print("OK - Cadastro Magic Home: 3/3")
+
+          local state = {
+              model=0x33, on=true, mode=0x61,
+              r=0, g=115, b=255
+          }
+
+          local lower = assert(
+              magicBrightnessTarget(state,-10)
+          )
+
+          assert(lower.pct == 90
+              and lower.r == 0
+              and lower.g == 104
+              and lower.b == 230)
+
+          local upper = assert(
+              magicBrightnessTarget({
+                  model=0x33, on=true, mode=0x61,
+                  r=0, g=104, b=230
+              },10)
+          )
+
+          assert(upper.pct == 100
+              and upper.b == 255
+              and upper.g == 115)
+
+          assert(magicBrightnessTarget(state,10) == nil
+              and magicBrightnessTarget(state,5) == nil)
+
+          local packet = magicBrightnessPacket(lower)
+
+          assert(packet == string.char(
+              0x31,0,104,230,0,0,0x0F,142
+          ))
+
+          print("OK - Intensidade Magic Home: 4/4")
+
+          local scenes = {
+              ["1"] = {
+                  ["1"] = {
+                      mac="020000000001",
+                      on=true,r=0,g=115,b=255
+                  },
+                  ["2"] = {
+                      mac="020000000002",on=false
+                  },
+                  ["3"] = {
+                      mac="020000000003",on=false
+                  }
+              }
+          }
+
+          local clean = cleanMagicScenes(scenes)
+
+          assert(clean["1"]
+              and clean["1"]["1"].b == 255
+              and clean["1"]["2"].on == false)
+
+          scenes["1"]["3"].mac = "020000000002"
+          assert(cleanMagicScenes(scenes)["1"] == nil)
+
+          scenes["1"]["3"].mac = "020000000003"
+          scenes["1"]["1"].b = 256
+          assert(cleanMagicScenes(scenes)["1"] == nil)
+
+          print("OK - Cenas de iluminacao: 3/3")
+          print("SUCESSO: 13 de 13 testes de regressao aprovados.")
+          """
+
+          script = prefix + "\n".join(functions) + "\n" + tests
+
+          subprocess.run(
+              ["luajit", "-"],
+              input=script,
+              text=True,
+              check=True,
+              timeout=30
+          )
+          PY
+
+
+
+  validacao-final:
+    name: Validacao final KSD
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    needs:
+      - integridade-ota
+      - sintaxe-lua
+      - testes-funcionais
+      - seguranca-ota
+      - testes-regressao
+
+    if: ${{ always() }}
+
+    steps:
+      - name: Conferir resultados obrigatorios
+        env:
+          INTEGRIDADE: ${{ needs.integridade-ota.result }}
+          SINTAXE: ${{ needs.sintaxe-lua.result }}
+          FUNCIONAIS: ${{ needs.testes-funcionais.result }}
+          SEGURANCA: ${{ needs.seguranca-ota.result }}
+          REGRESSAO: ${{ needs.testes-regressao.result }}
+        run: |
+          set -eu
+
+          echo "Integridade OTA: $INTEGRIDADE"
+          echo "Sintaxe LuaJIT: $SINTAXE"
+          echo "Testes funcionais: $FUNCIONAIS"
+          echo "Seguranca OTA: $SEGURANCA"
+          echo "Testes de regressao: $REGRESSAO"
+
+          if [ "$INTEGRIDADE" != "success" ] ||
+             [ "$SINTAXE" != "success" ] ||
+             [ "$FUNCIONAIS" != "success" ] ||
+             [ "$SEGURANCA" != "success" ] ||
+             [ "$REGRESSAO" != "success" ]; then
+              echo "REPROVADO: Existem testes pendentes ou com falha."
+              exit 1
+          fi
+
+          echo "APROVADO: Todas as verificacoes obrigatorias passaram."
+          echo "Disponivel para revisao do proprietario."
+          echo "Nenhuma atualizacao foi publicada."
