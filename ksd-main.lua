@@ -1730,7 +1730,7 @@ function DigitalClock:_controlMagicGroup(action)
         self.scene=0;self:_invalidateMagicStates()
         self.magic_status=started and (completed.."/3 · grupo incompleto") or "Grupo bloqueado"
         self:_magicSceneNotice(self.lights[i].name..": "..tostring(reason or "estado não confirmado")..
-            (started and ". Alterações anteriores podem permanecer. Atualize os estados. Nenhum reenvio automático."
+            (started and ". Alterações anteriores podem permanecer. Os estados serão atualizados automaticamente. Nenhum reenvio automático."
                 or ". Nenhum comando enviado."))
     end
     for i=1,3 do
