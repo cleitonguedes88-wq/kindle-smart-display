@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.4.4 (base V1.3.0).
+-- Kindle Smart Display — V1.4.5 (base V1.3.0).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -1728,9 +1728,18 @@ function DigitalClock:_controlMagicGroup(action)
         if state.on~=want then
             self.scene=0;started=true
             local sent,why=sendMagicPower(plan.entry,want)
-            socket.sleep(0.25)
-            state,err=magicSceneRead(plan.entry)
-            if not sent or not state or not ready(i,plan.entry) or state.on~=want then
+            -- Read only: tolerate delayed controller state; never repeat the power write.
+            for _,delay in ipairs({0.25,0.25,0.50}) do
+                socket.sleep(delay)
+                if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
+                state,err=magicSceneRead(plan.entry)
+                if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
+                if state and state.on==want then break end
+                if err=="MAC não confirmado. Confira IP e recadastre." or err=="Rede local diferente" then
+                    fail(i,err);return
+                end
+            end
+            if not sent or not state or state.on~=want then
                 fail(i,why or err or "Comando não confirmado");return
             end
         end
@@ -2565,7 +2574,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
             local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
         end
-        rect(28,699,968,2);text(self:_preferencesStatus(),28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.4.4",860,707,136,40,20,false,"right")
+        rect(28,699,968,2);text(self:_preferencesStatus(),28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.4.5",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
