@@ -2555,7 +2555,7 @@ local function panelGray(level)
 end
 local SETTINGS_LAYOUT={
     mode={x=310,y=136,w=216,h=76,step=228,values={"day","night","auto"}},
-    toggle={x=310,y=246,w=330,h=74,stepx=342,stepy=84,
+    toggle={x=310,y=244,w=330,h=68,stepx=342,stepy=77,
         keys={"wifi","eco","auto","startup","alerts"}},
     minus={x=330,y=515,w=50,h=43},plus={x=930,y=515,w=50,h=43},
     slider={x=398,y=515,w=514,h=43},
@@ -2669,9 +2669,17 @@ function DigitalClock:_paintDisplay(bb,x,y)
     end
     if self.page==1 then
         local first,second=(self.visual_weather_text or WEATHER_CITY):match("^([^\n]*)\n(.*)$")
-        icon(self.weather_band and self.weather_band.icon or "unknown",35,33,68)
-        text(first or self.visual_weather_text or WEATHER_CITY,120,14,865,56,34,true,"left")
-        if second then text(second,120,70,865,40,27,false,"left") end
+        text("Kindle Smart Display",28,21,235,48,26,true,"left")
+        text("V1.5.0",28,70,235,34,20,false,"left")
+        rect(270,24,1,80,tones[2])
+        icon(self.weather_band and self.weather_band.icon or "unknown",286,43,46)
+        text(first or self.visual_weather_text or WEATHER_CITY,342,20,460,50,28,true,"left")
+        if second then text(second,342,70,460,35,22,false,"left") end
+        rect(814,24,1,80,tones[2])
+        icon("wifi",831,36,31)
+        text(self:_wifiConnected()==true and "Wi-Fi" or "Offline",871,25,123,44,22,false,"left")
+        local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
+        text("Bateria: "..(ok and tonumber(capacity) and capacity.."%" or "—"),830,70,166,34,20,false,"left")
         softline(28,124,968)
         layers(76,155,872,392,7,112)
         local hm=os.date("%H%M")
@@ -2777,12 +2785,12 @@ function DigitalClock:_paintDisplay(bb,x,y)
             text("Previsão semanal",93,96,880,48,36,true,"left")
             text("Próximos 7 dias",93,143,880,32,23,false,"left")
             for i=7,1,-1 do
-                local xx=24+(i-1)*136
-                roundfill(xx,190,176,466,80,tones[i])
+                local xx=24+(i-1)*134
+                roundfill(xx,190,172,466,76,tones[i])
             end
             for i=1,7 do
-                local v=f.daily[i] or {};local xx=24+(i-1)*136
-                local width=i==7 and 160 or 136
+                local v=f.daily[i] or {};local xx=24+(i-1)*134+(i==1 and 0 or 38)
+                local width=i==1 and 172 or 134
                 local inv=i>=5
                 local wd,dt=weekday(v[2]);local tx=xx+4
                 text(wd,tx,232,width-8,44,31,true,nil,inv)
