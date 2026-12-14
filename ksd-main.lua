@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.4.3 (base V1.3.0).
+-- Kindle Smart Display — V1.4.4 (base V1.3.0).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -1682,6 +1682,89 @@ function DigitalClock:_applyMagicScene(index)
     if matched==3 then self.scene=index;self.magic_status="Cena aplicada · 3/3";self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." aplicada. 3/3 confirmadas.")
     else self.magic_status=matched.."/3 · cena incompleta";self:_magicSceneNotice("Nem todos os estados foram confirmados. Atualize antes de tentar novamente.") end
 end
+-- Collective controls: preflight every controller, then issue explicit writes.
+-- Off strips and strips already at the requested intensity limit are not written.
+function DigitalClock:_controlMagicGroup(action)
+    self:_resetReturnTimer()
+    if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
+    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then
+        self:_magicSceneNotice("Conclua a consulta ou cadastro primeiro.");return
+    end
+    local power=action=="on" or action=="off"
+    local delta=action=="up" and 10 or action=="down" and -10 or nil
+    if not power and not delta then return end
+    local want=action=="on"
+    local plans={}
+    local total,completed=0,0
+    local function ready(i,entry)
+        return self:_magicVisible() and self:_magicOnline()
+            and self.magic_registry[tostring(i)]==entry
+    end
+    local function fail(i,reason,started)
+        self.scene=0
+        self:_invalidateMagicStates()
+        self.magic_status=started and (completed.."/"..total.." · grupo incompleto") or "Grupo bloqueado"
+        self:_magicSceneNotice(self.lights[i].name..": "..tostring(reason or "estado não confirmado")..
+            (started and ". Alterações anteriores podem permanecer. Atualize os estados. Nenhum reenvio automático."
+                or ". Nenhum comando enviado."))
+    end
+    for i=1,3 do
+        local entry=self.magic_registry[tostring(i)]
+        if not entry or not ready(i,entry) then fail(i,"Cadastro ou rede indisponível",false);return end
+        local state,err=magicSceneRead(entry)
+        self:_applyMagicReading(i,state,err)
+        if not state or not ready(i,entry) then fail(i,err or "Rede ou associação alterada",false);return end
+        local plan={entry=entry,before=state}
+        plans[i]=plan
+        if power then
+            plan.target=want;plan.write=state.on~=want;total=total+1
+        elseif state.on then
+            local target,why=magicBrightnessTarget(state,delta)
+            if target then
+                plan.target=target;plan.write=true;total=total+1
+            elseif why~="Limite de intensidade atingido." then
+                fail(i,why,false);return
+            end
+        end
+    end
+    if total==0 then
+        self.magic_status="Nenhuma fita para ajustar"
+        self:_magicSceneNotice("Ligue uma fita ou ajuste no sentido oposto. Nenhum comando enviado.");return
+    end
+    local socket=require("socket")
+    local started=false
+    for i,plan in ipairs(plans) do
+        if power or plan.write then
+            if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada",started);return end
+            local state,err=magicSceneRead(plan.entry)
+            if not state or not ready(i,plan.entry) then fail(i,err or "Rede ou associação alterada",started);return end
+            if power then
+                if state.on~=plan.before.on then fail(i,"O estado mudou durante a consulta",started);return end
+            elseif not sameMagicRGB(state,plan.before) then
+                fail(i,"O estado mudou durante a consulta",started);return
+            end
+            if plan.write then
+                self.scene=0;started=true
+                local sent,why
+                if power then sent,why=sendMagicPower(plan.entry,plan.target)
+                else sent,why=sendMagicBrightness(plan.entry,plan.target) end
+                socket.sleep(0.25)
+                state,err=magicSceneRead(plan.entry)
+                if not sent or not state or not ready(i,plan.entry)
+                    or (power and state.on~=plan.target)
+                    or (not power and not magicBrightnessMatches(state,plan.target)) then
+                    fail(i,why or err or "Comando não confirmado",started);return
+                end
+            end
+            self:_applyMagicReading(i,state)
+            completed=completed+1
+        end
+    end
+    self.magic_status=power and ((want and "Todas ligadas" or "Todas desligadas").." · 3/3")
+        or (completed.."/"..total.." · intensidade OK")
+    self:_resetReturnTimer();self:_panelRedraw()
+end
+
 function DigitalClock:_showMagicSceneDialog(index)
     if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then
         UIManager:show(InfoMessage:new{text="Conclua a consulta ou cadastro primeiro.",timeout=4});return
@@ -2453,7 +2536,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
             local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
         end
-        rect(28,699,968,2);text(self:_preferencesStatus(),28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.4.3",860,707,136,40,20,false,"right")
+        rect(28,699,968,2);text(self:_preferencesStatus(),28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.4.4",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
@@ -2477,18 +2560,29 @@ function DigitalClock:_paintDisplay(bb,x,y)
         dots();return
     end
     if self.page==2 then
-        header(false);rect(666,116,2,519)
+        header(false);rect(666,180,2,462)
+        local group_buttons={{25,"Ligar todas"},{271,"Desligar todas"},{517,"− 10%"},{763,"+ 10%"}}
+        for i,button in ipairs(group_buttons) do
+            frame(button[1],90,236,76,12,true)
+            if i<=2 then
+                text(button[2],button[1]+6,90,224,76,27,true,nil,true)
+            else
+                text("Intensidade",button[1]+6,96,224,26,19,false,nil,true)
+                text(button[2],button[1]+6,122,224,38,31,true,nil,true)
+            end
+        end
         for i,l in ipairs(self.lights) do
-            local yy=140+(i-1)*169
+            local yy=182+(i-1)*160
             frame(25,yy,620,140,16);icon("strip",44,yy+35,68);rect(125,yy+40,2,60);text(l.name,143,yy+24,165,48,29,true,"left");text(l.status or "A consultar",143,yy+73,165,32,17,false,"left")
             frame(315,yy+35,58,70,11,l.on);icon("power",324,yy+50,40,l.on)
             frame(391,yy+45,49,50,8);text("−",391,yy+45,49,50,30,true)
             text(l.level==nil and "—" or (l.on and "~" or "")..l.level.."%",444,yy+45,103,50,29,true)
             frame(551,yy+45,65,50,8);text("+",551,yy+45,65,50,30,true)
         end
+        text("Cenas",687,179,312,31,22,true)
         for i,name in ipairs({"Relaxar","Leitura","Filme","Dormir"}) do
-            local yy=120+(i-1)*132;local on=self.scene==i
-            frame(687,yy,312,115,17,on);icon(({"lotus","book","film","moon"})[i],710,yy+28,59,on);rect(787,yy+24,2,66,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,807,yy+30,176,55,29,true,"left",on)
+            local yy=215+(i-1)*105;local on=self.scene==i
+            frame(700,yy,282,88,12,on);icon(({"lotus","book","film","moon"})[i],717,yy+21,46,on);rect(775,yy+15,2,58,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,789,yy+17,177,54,26,true,"left",on)
         end
         rect(24,669,976,2);frame(24,675,150,35,8);text("Atualizar",24,675,150,35,19,true);frame(182,675,203,35,8);text(self.magic_tcp_poll and "Cancelar busca" or "Cadastrar fitas",182,675,203,35,19,true);frame(393,675,155,35,8);text("Consultar IP",393,675,155,35,19,true);text(self.magic_status or "Controle de iluminação",556,675,440,35,18,false,"right")
     else
@@ -2669,6 +2763,10 @@ function DigitalClock:onPanelTap(_,ges)
         self:_showAlertDetails()
     elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
     elseif self.page==2 then
+        local group_buttons={{25,"on"},{271,"off"},{517,"down"},{763,"up"}}
+        for _,button in ipairs(group_buttons) do
+            if inside(button[1],90,236,76) then self:_controlMagicGroup(button[2]);return true end
+        end
         if inside(24,675,150,35) then
             self:_resetReturnTimer();self:_startMagicRefresh();return true
         elseif inside(182,675,203,35) then
@@ -2677,13 +2775,13 @@ function DigitalClock:onPanelTap(_,ges)
             self:_resetReturnTimer();self:_showMagicIPDialog();return true
         end
         for i,l in ipairs(self.lights) do
-            local yy=140+(i-1)*169
+            local yy=182+(i-1)*160
             if inside(25,yy,285,140) then self:_showMagicRegistryDialog(i);return true end
             if inside(315,yy+35,58,70) then self:_toggleMagicPower(i);return true end
             if inside(391,yy+45,49,50) then self:_adjustMagicBrightness(i,-10);return true end
             if inside(551,yy+45,65,50) then self:_adjustMagicBrightness(i,10);return true end
         end
-        for i=1,4 do if inside(687,120+(i-1)*132,312,115) then
+        for i=1,4 do if inside(700,215+(i-1)*105,282,88) then
             self:_showMagicSceneDialog(i);return true
         end end
     end
