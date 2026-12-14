@@ -1,0 +1,145 @@
+name: KSD - Publicacao remota protegida
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_commit:
+        description: SHA completo do commit candidato revisado
+        required: true
+        type: string
+      payload_sha256:
+        description: SHA-256 do ksd-main.lua aprovado
+        required: true
+        type: string
+      version:
+        description: Nova versao (exemplo 1.4.3)
+        required: true
+        type: string
+      preview_only:
+        description: Somente conferir, sem assinar ou criar branch
+        type: boolean
+        default: true
+
+permissions: {}
+concurrency:
+  group: ksd-remote-release
+  cancel-in-progress: false
+
+env:
+  CANDIDATE_SHA: ${{ inputs.candidate_commit }}
+  PAYLOAD_SHA256: ${{ inputs.payload_sha256 }}
+  RELEASE_VERSION: ${{ inputs.version }}
+  GIT_TERMINAL_PROMPT: "0"
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main' && github.repository == 'cleitonguedes88-wq/kindle-smart-display'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      expires: ${{ steps.prepare.outputs.expires }}
+      manifest_sha256: ${{ steps.prepare.outputs.manifest_sha256 }}
+      sequence: ${{ steps.prepare.outputs.sequence }}
+    steps:
+      - name: Obter somente a infraestrutura confiavel
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init
+          git remote add origin https://github.com/cleitonguedes88-wq/kindle-smart-display.git
+          git fetch --no-tags origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+      - name: Conferir candidato e gerar manifesto
+        id: prepare
+        run: python3 -B tests/prepare_remote_release.py
+      - name: Conferir sintaxe sem executar o candidato
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
+          luajit -b "$RUNNER_TEMP/ksd-package/ksd-main.lua" "$RUNNER_TEMP/ksd-preview.luac"
+
+  sign:
+    name: Assinar candidato aprovado e preparar branch
+    needs: preview
+    if: github.ref == 'refs/heads/main' && github.repository == 'cleitonguedes88-wq/kindle-smart-display' && !inputs.preview_only
+    environment: ksd-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Obter somente a infraestrutura confiavel
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init
+          git remote add origin https://github.com/cleitonguedes88-wq/kindle-smart-display.git
+          git fetch --no-tags origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+      - name: Reproduzir exatamente o manifesto aprovado
+        env:
+          RELEASE_EXPIRES: ${{ needs.preview.outputs.expires }}
+          APPROVED_MANIFEST_SHA256: ${{ needs.preview.outputs.manifest_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_EXPIRES"
+          test -n "$APPROVED_MANIFEST_SHA256"
+          python3 -B tests/prepare_remote_release.py
+      - name: Assinar e verificar sem executar o candidato
+        env:
+          KSD_SIGNING_KEY: ${{ secrets.KSD_SIGNING_KEY }}
+          KSD_SIGNING_PASSPHRASE: ${{ secrets.KSD_SIGNING_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$KSD_SIGNING_KEY"
+          test -n "$KSD_SIGNING_PASSPHRASE"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          KEY_DIR="$(mktemp -d)"
+          trap 'rm -rf -- "$KEY_DIR"' EXIT
+          printf '%s\n' "$KSD_SIGNING_KEY" > "$KEY_DIR/private.pem"
+          unset KSD_SIGNING_KEY
+          PACKAGE="$RUNNER_TEMP/ksd-package"
+          openssl dgst -sha256 -sign "$KEY_DIR/private.pem" -passin env:KSD_SIGNING_PASSPHRASE \
+            -out "$PACKAGE/ksd-manifest.sig" "$PACKAGE/ksd-manifest.txt"
+          unset KSD_SIGNING_PASSPHRASE
+          test "$(wc -c < "$PACKAGE/ksd-manifest.sig")" -eq 384
+          openssl dgst -sha256 -verify ksd_public.pem \
+            -signature "$PACKAGE/ksd-manifest.sig" "$PACKAGE/ksd-manifest.txt"
+          rm -rf -- "$KEY_DIR"
+      - name: Criar somente branch OTA, sem merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_MANIFEST_SHA256: ${{ needs.preview.outputs.manifest_sha256 }}
+          SEQUENCE: ${{ needs.preview.outputs.sequence }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACKAGE="$RUNNER_TEMP/ksd-package"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          test "$(sha256sum "$PACKAGE/ksd-main.lua" | cut -d' ' -f1)" = "$PAYLOAD_SHA256"
+          test "$(sha256sum "$PACKAGE/ksd-manifest.txt" | cut -d' ' -f1)" = "$APPROVED_MANIFEST_SHA256"
+          openssl dgst -sha256 -verify ksd_public.pem -signature "$PACKAGE/ksd-manifest.sig" "$PACKAGE/ksd-manifest.txt"
+          for name in ksd-main.lua ksd-manifest.txt ksd-manifest.sig; do
+            cp -- "$PACKAGE/$name" "$name"
+            git add -- "$name"
+            test "$(git show ":$name" | sha256sum | cut -d' ' -f1)" = "$(sha256sum "$PACKAGE/$name" | cut -d' ' -f1)"
+          done
+          test "$(git diff --cached --name-only | LC_ALL=C sort)" = "$(printf '%s\n' ksd-main.lua ksd-manifest.sig ksd-manifest.txt)"
+          git -c core.hooksPath=/dev/null -c commit.gpgsign=false \
+            -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "KSD V$RELEASE_VERSION OTA $SEQUENCE"
+          BRANCH="release/remote-v$RELEASE_VERSION-ota$SEQUENCE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git check-ref-format "refs/heads/$BRANCH"
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$AUTH"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH" \
+            git push --no-follow-tags origin "HEAD:refs/heads/$BRANCH"
+          unset AUTH GH_TOKEN
+          printf '### Branch assinada (ainda nao publicada)\n\n%s\n\nCommit: %s\n\nAbra um PR para main pela integracao GitHub e exija Validacao final KSD.\n' \
+            "$BRANCH" "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
