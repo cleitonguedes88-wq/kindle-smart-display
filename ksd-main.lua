@@ -63,6 +63,11 @@ local function weatherDescription(code)
 end
 
 local ICONS = {
+    ksd_bulb = {13,1,6,11,2,10,10,3,3,19,3,3,9,4,2,21,4,2,8,5,2,22,5,2,7,6,2,23,6,2,7,7,2,23,7,2,6,8,2,24,8,2,6,9,2,24,9,2,6,10,2,24,10,2,6,11,2,24,11,2,6,12,2,24,12,2,6,13,2,24,13,2,7,14,2,23,14,2,7,15,2,23,15,2,8,16,2,22,16,2,8,17,3,21,17,3,9,18,4,19,18,4,9,19,2,21,19,2,10,20,2,20,20,2,10,21,2,20,21,2,11,22,10,11,23,10,11,25,10,11,26,10,13,28,6,13,29,6},
+    ksd_group = {14,1,4,13,2,6,12,3,2,18,3,2,11,4,2,19,4,2,11,5,2,19,5,2,11,6,2,19,6,2,11,7,2,19,7,2,12,8,2,18,8,2,13,9,6,13,10,6,12,11,2,18,11,2,11,12,2,19,12,2,11,13,2,19,13,2,10,14,2,20,14,2,9,15,2,21,15,2,9,16,2,21,16,2,8,17,2,22,17,2,4,18,5,23,18,5,3,19,6,23,19,6,2,20,2,8,20,2,22,20,2,28,20,2,1,21,2,9,21,2,21,21,2,29,21,2,1,22,2,9,22,14,29,22,2,1,23,2,9,23,14,29,23,2,1,24,2,9,24,2,21,24,2,29,24,2,2,25,2,8,25,2,22,25,2,28,25,2,3,26,6,23,26,6,4,27,4,24,27,4},
+    ksd_grid = {3,3,10,19,3,10,3,4,10,19,4,10,3,5,2,11,5,2,19,5,2,27,5,2,3,6,2,11,6,2,19,6,2,27,6,2,3,7,2,11,7,2,19,7,2,27,7,2,3,8,2,11,8,2,19,8,2,27,8,2,3,9,2,11,9,2,19,9,2,27,9,2,3,10,2,11,10,2,19,10,2,27,10,2,3,11,10,19,11,10,3,12,10,19,12,10,3,19,10,19,19,10,3,20,10,19,20,10,3,21,2,11,21,2,19,21,2,27,21,2,3,22,2,11,22,2,19,22,2,27,22,2,3,23,2,11,23,2,19,23,2,27,23,2,3,24,2,11,24,2,19,24,2,27,24,2,3,25,2,11,25,2,19,25,2,27,25,2,3,26,2,11,26,2,19,26,2,27,26,2,3,27,10,19,27,10,3,28,10,19,28,10},
+    ksd_bed = {5,7,22,5,8,22,5,9,2,25,9,2,5,10,2,25,10,2,5,11,2,8,11,7,17,11,7,25,11,2,5,12,2,8,12,7,17,12,7,25,12,2,5,13,2,8,13,2,13,13,2,17,13,2,22,13,2,25,13,2,5,14,2,8,14,7,17,14,7,25,14,2,5,15,2,8,15,7,17,15,7,25,15,2,2,16,28,2,17,28,2,18,2,5,18,2,25,18,2,28,18,2,2,19,2,5,19,2,25,19,2,28,19,2,2,20,2,5,20,22,28,20,2,2,21,2,5,21,22,28,21,2,2,22,2,28,22,2,2,23,28,2,24,28,2,25,2,28,25,2,2,26,2,28,26,2,2,27,2,28,27,2,2,28,2,28,28,2,2,29,2,28,29,2},
+    ksd_chevron = {15,9,2,14,10,4,13,11,6,12,12,3,17,12,3,11,13,3,18,13,3,10,14,3,19,14,3,9,15,3,20,15,3,8,16,3,21,16,3,7,17,3,22,17,3,6,18,3,23,18,3,5,19,3,24,19,3,5,20,2,25,20,2},
     power = {15,2,2,15,3,2,15,4,2,15,5,2,7,6,3,15,6,2,22,6,3,6,7,3,15,7,2,23,7,3,5,8,3,15,8,2,24,8,3,5,9,2,15,9,2,25,9,2,4,10,2,15,10,2,26,10,2,3,11,3,15,11,2,26,11,3,3,12,2,15,12,2,27,12,2,3,13,2,15,13,2,27,13,2,2,14,3,15,14,2,27,14,2,2,15,2,15,15,2,27,15,3,2,16,2,15,16,2,28,16,2,2,17,2,28,17,2,2,18,2,27,18,3,3,19,2,27,19,2,3,20,2,27,20,2,3,21,2,27,21,2,3,22,3,26,22,3,4,23,2,26,23,2,5,24,2,25,24,2,5,25,3,24,25,3,6,26,3,23,26,3,7,27,4,21,27,4,9,28,6,17,28,6,10,29,12,14,30,4},
     strip = {13,2,7,9,3,15,7,4,7,19,4,7,6,5,4,23,5,4,5,6,3,25,6,3,5,7,2,26,7,3,4,8,3,27,8,2,4,9,3,27,9,2,4,10,4,26,10,3,4,11,5,24,11,5,4,12,8,21,12,8,4,13,2,8,13,17,27,13,2,4,14,2,12,14,10,27,14,2,4,15,2,17,15,3,27,15,2,4,16,2,15,16,4,27,16,2,5,17,1,13,17,5,23,17,6,8,18,8,23,18,6,3,19,10,19,19,3,26,19,3,2,20,7,19,20,3,25,20,3,2,21,2,13,21,3,24,21,3,2,22,2,6,22,4,13,22,3,22,22,4,2,23,2,7,23,3,20,23,5,2,24,2,17,24,6,2,25,2,13,25,8,2,26,2,7,26,11,2,27,12,3,28,5},
     lotus = {15,2,2,14,3,4,14,4,4,13,5,2,17,5,2,12,6,3,17,6,3,11,7,3,18,7,3,11,8,2,19,8,2,3,9,3,10,9,3,19,9,3,26,9,3,2,10,6,10,10,2,20,10,2,24,10,6,2,11,2,5,11,7,20,11,7,28,11,2,2,12,2,8,12,3,21,12,3,28,12,2,2,13,2,9,13,3,20,13,3,28,13,2,2,14,2,9,14,4,19,14,4,28,14,2,2,15,2,9,15,5,18,15,5,28,15,2,2,16,3,9,16,2,12,16,2,18,16,2,21,16,2,27,16,3,3,17,2,9,17,2,12,17,3,17,17,3,21,17,2,27,17,2,3,18,2,9,18,2,13,18,2,17,18,2,21,18,2,27,18,2,4,19,2,10,19,2,13,19,6,20,19,2,26,19,2,4,20,3,10,20,2,14,20,4,20,20,2,25,20,3,5,21,3,10,21,3,14,21,4,19,21,3,24,21,3,6,22,3,11,22,10,23,22,3,7,23,4,12,23,8,21,23,4,8,24,16,10,25,12,13,26,6},
@@ -1546,7 +1551,8 @@ function DigitalClock:_adjustMagicBrightness(i,delta)
 end
 
 -- Local scenes: fixed RGB for powered-on strips; powered-off strips store power only.
-local MAGIC_SCENE_NAMES={"Relaxar","Leitura","Filme","Dormir"}
+local MAGIC_SCENE_NAMES={"Indireta","Leitura","Quente","Descanso"}
+local MAGIC_LEGACY_NAMES={"Relaxar","Leitura","Filme","Dormir"}
 local function sceneByte(v)
     return type(v)=="number" and v>=0 and v<=255 and v==math.floor(v)
 end
@@ -1682,87 +1688,101 @@ function DigitalClock:_applyMagicScene(index)
     if matched==3 then self.scene=index;self.magic_status="Cena aplicada · 3/3";self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." aplicada. 3/3 confirmadas.")
     else self.magic_status=matched.."/3 · cena incompleta";self:_magicSceneNotice("Nem todos os estados foram confirmados. Atualize antes de tentar novamente.") end
 end
--- Collective controls: preflight every controller, then issue explicit writes.
--- Off strips and strips already at the requested intensity limit are not written.
+-- Explicit group power only. Verify all three endpoints before any write.
 function DigitalClock:_controlMagicGroup(action)
+    if action~="on" and action~="off" then return end
     self:_resetReturnTimer()
     if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
     if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then
         self:_magicSceneNotice("Conclua a consulta ou cadastro primeiro.");return
     end
-    local power=action=="on" or action=="off"
-    local delta=action=="up" and 10 or action=="down" and -10 or nil
-    if not power and not delta then return end
     local want=action=="on"
     local plans={}
-    local total,completed=0,0
+    local started=false
+    local completed=0
     local function ready(i,entry)
         return self:_magicVisible() and self:_magicOnline()
             and self.magic_registry[tostring(i)]==entry
     end
-    local function fail(i,reason,started)
-        self.scene=0
-        self:_invalidateMagicStates()
-        self.magic_status=started and (completed.."/"..total.." · grupo incompleto") or "Grupo bloqueado"
+    local function fail(i,reason)
+        self.scene=0;self:_invalidateMagicStates()
+        self.magic_status=started and (completed.."/3 · grupo incompleto") or "Grupo bloqueado"
         self:_magicSceneNotice(self.lights[i].name..": "..tostring(reason or "estado não confirmado")..
             (started and ". Alterações anteriores podem permanecer. Atualize os estados. Nenhum reenvio automático."
                 or ". Nenhum comando enviado."))
     end
     for i=1,3 do
         local entry=self.magic_registry[tostring(i)]
-        if not entry or not ready(i,entry) then fail(i,"Cadastro ou rede indisponível",false);return end
+        if not entry or not ready(i,entry) then fail(i,"Cadastro ou rede indisponível");return end
         local state,err=magicSceneRead(entry)
         self:_applyMagicReading(i,state,err)
-        if not state or not ready(i,entry) then fail(i,err or "Rede ou associação alterada",false);return end
-        local plan={entry=entry,before=state}
-        plans[i]=plan
-        if power then
-            plan.target=want;plan.write=state.on~=want;total=total+1
-        elseif state.on then
-            local target,why=magicBrightnessTarget(state,delta)
-            if target then
-                plan.target=target;plan.write=true;total=total+1
-            elseif why~="Limite de intensidade atingido." then
-                fail(i,why,false);return
-            end
-        end
-    end
-    if total==0 then
-        self.magic_status="Nenhuma fita para ajustar"
-        self:_magicSceneNotice("Ligue uma fita ou ajuste no sentido oposto. Nenhum comando enviado.");return
+        if not state or not ready(i,entry) then fail(i,err or "Rede ou associação alterada");return end
+        plans[i]={entry=entry,before=state.on}
     end
     local socket=require("socket")
-    local started=false
     for i,plan in ipairs(plans) do
-        if power or plan.write then
-            if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada",started);return end
-            local state,err=magicSceneRead(plan.entry)
-            if not state or not ready(i,plan.entry) then fail(i,err or "Rede ou associação alterada",started);return end
-            if power then
-                if state.on~=plan.before.on then fail(i,"O estado mudou durante a consulta",started);return end
-            elseif not sameMagicRGB(state,plan.before) then
-                fail(i,"O estado mudou durante a consulta",started);return
+        if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
+        local state,err=magicSceneRead(plan.entry)
+        if not state or not ready(i,plan.entry) then fail(i,err or "Rede ou associação alterada");return end
+        if state.on~=plan.before then fail(i,"O estado mudou durante a consulta");return end
+        if state.on~=want then
+            self.scene=0;started=true
+            local sent,why=sendMagicPower(plan.entry,want)
+            socket.sleep(0.25)
+            state,err=magicSceneRead(plan.entry)
+            if not sent or not state or not ready(i,plan.entry) or state.on~=want then
+                fail(i,why or err or "Comando não confirmado");return
             end
-            if plan.write then
-                self.scene=0;started=true
-                local sent,why
-                if power then sent,why=sendMagicPower(plan.entry,plan.target)
-                else sent,why=sendMagicBrightness(plan.entry,plan.target) end
-                socket.sleep(0.25)
-                state,err=magicSceneRead(plan.entry)
-                if not sent or not state or not ready(i,plan.entry)
-                    or (power and state.on~=plan.target)
-                    or (not power and not magicBrightnessMatches(state,plan.target)) then
-                    fail(i,why or err or "Comando não confirmado",started);return
-                end
-            end
-            self:_applyMagicReading(i,state)
-            completed=completed+1
         end
+        self:_applyMagicReading(i,state);completed=completed+1
     end
-    self.magic_status=power and ((want and "Todas ligadas" or "Todas desligadas").." · 3/3")
-        or (completed.."/"..total.." · intensidade OK")
+    completed=0
+    for i,plan in ipairs(plans) do
+        if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
+        local state,err=magicSceneRead(plan.entry)
+        if not state or not ready(i,plan.entry) or state.on~=want then fail(i,err or "Estado final não confirmado");return end
+        self:_applyMagicReading(i,state);completed=completed+1
+    end
+    self.magic_status=(want and "Todas ligadas" or "Todas desligadas").." · 3/3"
     self:_resetReturnTimer();self:_panelRedraw()
+end
+
+-- Secondary commands remain accessible without crowding the approved screen.
+function DigitalClock:_showMagicControls(index)
+    if self.magic_wizard then return end
+    if self.magic_tcp_poll then
+        self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw();return
+    end
+    local ButtonDialog=require("ui/widget/buttondialog")
+    local dialog
+    local function close()
+        if self.magic_wizard~=dialog then return false end
+        self:_closeMagicWizard();self:_resetReturnTimer();return true
+    end
+    local function button(label,action)
+        return {text=label,callback=function()
+            if close() and self:_magicVisible() then action() end
+        end}
+    end
+    local rows
+    if index then
+        rows={
+            {button("− 10%",function() self:_adjustMagicBrightness(index,-10) end),
+             button("+ 10%",function() self:_adjustMagicBrightness(index,10) end)},
+            {button("Cadastrar / editar fita",function() self:_showMagicRegistryDialog(index) end)},
+        }
+    else
+        rows={
+            {button("Atualizar estados",function() self:_startMagicRefresh() end)},
+            {button("Cadastrar fitas",function() self:_startMagicTCPScan() end)},
+            {button("Consultar IP",function() self:_showMagicIPDialog() end)},
+        }
+    end
+    rows[#rows+1]={{text="Fechar",callback=close}}
+    self:_cancelReturnTimer()
+    dialog=ButtonDialog:new{title=index and self.lights[index].name or "Dispositivos · opções",
+        buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
+    self.magic_wizard=dialog;UIManager:show(dialog)
 end
 
 function DigitalClock:_showMagicSceneDialog(index)
@@ -1784,7 +1804,8 @@ function DigitalClock:_showMagicSceneDialog(index)
         show("Salvar "..MAGIC_SCENE_NAMES[index].."?\n"..(saved and "Substitui a cena anterior.\n" or "").."Apenas consulta as três fitas.",{{{text="Cancelar",callback=close},{text="Salvar",callback=function() close();self:_captureMagicScene(index) end}}})
     end}}
     rows[#rows+1]={{text="Cancelar",callback=close}}
-    show(MAGIC_SCENE_NAMES[index]..(saved and " — salva" or " — não configurada"),rows)
+    local previous=saved and (index==1 or index==3) and ("\nO espaço antes chamado "..MAGIC_LEGACY_NAMES[index].." mantém a configuração salva. Confira ou substitua.") or ""
+    show(MAGIC_SCENE_NAMES[index]..(saved and " — salva" or " — não configurada")..previous,rows)
 end
 
 function DigitalClock:_closeMagicWizard()
@@ -2466,7 +2487,7 @@ local function panelPainter(bb,ox,oy,w,h)
         roundfill(cx-r,cy-r,2*r,2*r,r,black)
         if not filled then roundfill(cx-r+2,cy-r+2,2*r-4,2*r-4,r-2,white) end
     end
-    return rect,frame,text,icon,dot
+    return rect,frame,text,icon,dot,roundfill
 end
 local function unit(v,u) return tonumber(v) and (v..(u or "")) or "—" end
 local function iconFor(code,day)
@@ -2483,10 +2504,18 @@ local function weekday(date)
     return ({"Dom","Seg","Ter","Qua","Qui","Sex","Sáb"})[os.date("*t",t).wday],d.."/"..m
 end
 
+local MAGIC_LAYOUT={
+    device={x=25,y=222,w=448,h=126,step=147},
+    power={x=379,y=27,w=76,h=72},
+    group={{x=514,y=222,w=236,h=132,label="Ligar todas",action="on"},
+           {x=764,y=222,w=236,h=132,label="Desligar todas",action="off"}},
+    scenes={{index=1,icon="ksd_bed"},{index=3,icon="sun"},{index=2,icon="book"},{index=4,icon="moon"}},
+    scene={x=514,y=510,w=114,h=112,step=124},
+}
 function DigitalClock:_paintDisplay(bb,x,y)
     if not self.panel_open or not self[1] then return end
     self.dimen.x,self.dimen.y=x,y
-    local rect,frame,text,icon,dot=panelPainter(bb,x,y,self.dimen.w,self.dimen.h)
+    local rect,frame,text,icon,dot,roundfill=panelPainter(bb,x,y,self.dimen.w,self.dimen.h)
     local function header(weather)
         local date=self:_getDateString():match("^[^\n]+")
         text(date,28,15,weather and 605 or 850,50,27,false,"left")
@@ -2560,31 +2589,46 @@ function DigitalClock:_paintDisplay(bb,x,y)
         dots();return
     end
     if self.page==2 then
-        header(false);rect(666,180,2,462)
-        local group_buttons={{25,"Ligar todas"},{271,"Desligar todas"},{517,"− 10%"},{763,"+ 10%"}}
-        for i,button in ipairs(group_buttons) do
-            frame(button[1],90,236,76,12,true)
-            if i<=2 then
-                text(button[2],button[1]+6,90,224,76,27,true,nil,true)
-            else
-                text("Intensidade",button[1]+6,96,224,26,19,false,nil,true)
-                text(button[2],button[1]+6,122,224,38,31,true,nil,true)
-            end
+        header(false)
+        local gray=Blitbuffer.COLOR_GRAY_E
+        if not gray then
+            local ok,value=pcall(function() return Blitbuffer.Color8(238) end)
+            gray=ok and value or Blitbuffer.COLOR_WHITE
         end
+        rect(490,128,1,516)
+        icon("ksd_bulb",30,122,43);text("Dispositivos",88,126,340,40,31,true,"left")
+        icon("ksd_chevron",430,132,32);rect(25,182,448,2)
+        icon("ksd_group",520,122,43);text("Grupo",590,126,350,40,31,true,"left")
+        icon("ksd_chevron",961,132,32);rect(514,182,486,2)
+        local d,p=MAGIC_LAYOUT.device,MAGIC_LAYOUT.power
         for i,l in ipairs(self.lights) do
-            local yy=182+(i-1)*160
-            frame(25,yy,620,140,16);icon("strip",44,yy+35,68);rect(125,yy+40,2,60);text(l.name,143,yy+24,165,48,29,true,"left");text(l.status or "A consultar",143,yy+73,165,32,17,false,"left")
-            frame(315,yy+35,58,70,11,l.on);icon("power",324,yy+50,40,l.on)
-            frame(391,yy+45,49,50,8);text("−",391,yy+45,49,50,30,true)
-            text(l.level==nil and "—" or (l.on and "~" or "")..l.level.."%",444,yy+45,103,50,29,true)
-            frame(551,yy+45,65,50,8);text("+",551,yy+45,65,50,30,true)
+            local yy=d.y+(i-1)*d.step
+            roundfill(d.x,yy,d.w,d.h,18,gray)
+            icon("strip",48,yy+24,72);rect(124,yy+25,1,76)
+            text(string.upper(l.name),149,yy+20,220,40,28,true,"left")
+            local status=l.status or "A consultar"
+            if l.on==true then status="Ligada · "..(l.level and ("~"..l.level.."%") or "—")
+            elseif l.on==false then status="Desligada · 0%" end
+            text(status,149,yy+61,220,34,21,false,"left")
+            frame(p.x,yy+p.y,p.w,p.h,14,l.on==true)
+            icon("power",p.x+19,yy+p.y+16,38,l.on==true)
         end
-        text("Cenas",687,179,312,31,22,true)
-        for i,name in ipairs({"Relaxar","Leitura","Filme","Dormir"}) do
-            local yy=215+(i-1)*105;local on=self.scene==i
-            frame(700,yy,282,88,12,on);icon(({"lotus","book","film","moon"})[i],717,yy+21,46,on);rect(775,yy+15,2,58,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,789,yy+17,177,54,26,true,"left",on)
+        for _,b in ipairs(MAGIC_LAYOUT.group) do
+            frame(b.x,b.y,b.w,b.h,20,true)
+            icon("power",b.x+(b.w-49)/2,b.y+13,49,true)
+            text(b.label,b.x+8,b.y+72,b.w-16,42,24,true,nil,true)
         end
-        rect(24,669,976,2);frame(24,675,150,35,8);text("Atualizar",24,675,150,35,19,true);frame(182,675,203,35,8);text(self.magic_tcp_poll and "Cancelar busca" or "Cadastrar fitas",182,675,203,35,19,true);frame(393,675,155,35,8);text("Consultar IP",393,675,155,35,19,true);text(self.magic_status or "Controle de iluminação",556,675,440,35,18,false,"right")
+        icon("ksd_grid",520,419,43);text("Cenas",590,423,350,40,31,true,"left")
+        icon("ksd_chevron",961,429,32);rect(514,475,486,2)
+        local q=MAGIC_LAYOUT.scene
+        for i,b in ipairs(MAGIC_LAYOUT.scenes) do
+            local xx=q.x+(i-1)*q.step;local on=self.scene==b.index
+            roundfill(xx,q.y,q.w,q.h,15,on and Blitbuffer.COLOR_BLACK or gray)
+            icon(b.icon,xx+(q.w-49)/2,q.y+13,49,on)
+            text(MAGIC_SCENE_NAMES[b.index],xx+3,q.y+68,q.w-6,30,20,false,nil,on)
+        end
+        rect(24,681,976,2)
+        text(self.magic_status or "Controle de iluminação",514,686,486,32,18,false,"right")
     else
         header(true)
         local f=self.forecast or {hourly={},daily={}};local c=f.current or {}
@@ -2763,27 +2807,24 @@ function DigitalClock:onPanelTap(_,ges)
         self:_showAlertDetails()
     elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
     elseif self.page==2 then
-        local group_buttons={{25,"on"},{271,"off"},{517,"down"},{763,"up"}}
-        for _,button in ipairs(group_buttons) do
-            if inside(button[1],90,236,76) then self:_controlMagicGroup(button[2]);return true end
+        for _,b in ipairs(MAGIC_LAYOUT.group) do
+            if inside(b.x,b.y,b.w,b.h) then self:_controlMagicGroup(b.action);return true end
         end
-        if inside(24,675,150,35) then
-            self:_resetReturnTimer();self:_startMagicRefresh();return true
-        elseif inside(182,675,203,35) then
-            if self.magic_tcp_poll then self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw() else self:_startMagicTCPScan() end;return true
-        elseif inside(393,675,155,35) then
-            self:_resetReturnTimer();self:_showMagicIPDialog();return true
+        if inside(25,120,448,64) or inside(514,686,486,32) then
+            self:_showMagicControls();return true
         end
+        local d,p=MAGIC_LAYOUT.device,MAGIC_LAYOUT.power
         for i,l in ipairs(self.lights) do
-            local yy=182+(i-1)*160
-            if inside(25,yy,285,140) then self:_showMagicRegistryDialog(i);return true end
-            if inside(315,yy+35,58,70) then self:_toggleMagicPower(i);return true end
-            if inside(391,yy+45,49,50) then self:_adjustMagicBrightness(i,-10);return true end
-            if inside(551,yy+45,65,50) then self:_adjustMagicBrightness(i,10);return true end
+            local yy=d.y+(i-1)*d.step
+            if inside(p.x,yy+p.y,p.w,p.h) then self:_toggleMagicPower(i);return true end
+            if inside(d.x,yy,d.w,d.h) then self:_showMagicControls(i);return true end
         end
-        for i=1,4 do if inside(700,215+(i-1)*105,282,88) then
-            self:_showMagicSceneDialog(i);return true
-        end end
+        local q=MAGIC_LAYOUT.scene
+        for i,b in ipairs(MAGIC_LAYOUT.scenes) do
+            if inside(q.x+(i-1)*q.step,q.y,q.w,q.h) then
+                self:_showMagicSceneDialog(b.index);return true
+            end
+        end
     end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then self:_startMagicRefresh() end
