@@ -2560,23 +2560,29 @@ function DigitalClock:_paintDisplay(bb,x,y)
         dots();return
     end
     if self.page==2 then
-        header(false);rect(666,116,2,519)
-        local group_buttons={{25,188,"Ligar todas"},{221,188,"Desligar todas"},{417,108,"− 10%"},{533,112,"+ 10%"}}
-        for _,button in ipairs(group_buttons) do
-            frame(button[1],88,button[2],44,9,true)
-            text(button[3],button[1]+3,88,button[2]-6,44,21,true,nil,true)
+        header(false);rect(666,180,2,462)
+        local group_buttons={{25,"Ligar todas"},{271,"Desligar todas"},{517,"− 10%"},{763,"+ 10%"}}
+        for i,button in ipairs(group_buttons) do
+            frame(button[1],90,236,76,12,true)
+            if i<=2 then
+                text(button[2],button[1]+6,90,224,76,27,true,nil,true)
+            else
+                text("Intensidade",button[1]+6,96,224,26,19,false,nil,true)
+                text(button[2],button[1]+6,122,224,38,31,true,nil,true)
+            end
         end
         for i,l in ipairs(self.lights) do
-            local yy=140+(i-1)*169
+            local yy=182+(i-1)*160
             frame(25,yy,620,140,16);icon("strip",44,yy+35,68);rect(125,yy+40,2,60);text(l.name,143,yy+24,165,48,29,true,"left");text(l.status or "A consultar",143,yy+73,165,32,17,false,"left")
             frame(315,yy+35,58,70,11,l.on);icon("power",324,yy+50,40,l.on)
             frame(391,yy+45,49,50,8);text("−",391,yy+45,49,50,30,true)
             text(l.level==nil and "—" or (l.on and "~" or "")..l.level.."%",444,yy+45,103,50,29,true)
             frame(551,yy+45,65,50,8);text("+",551,yy+45,65,50,30,true)
         end
+        text("Cenas",687,179,312,31,22,true)
         for i,name in ipairs({"Relaxar","Leitura","Filme","Dormir"}) do
-            local yy=120+(i-1)*132;local on=self.scene==i
-            frame(687,yy,312,115,17,on);icon(({"lotus","book","film","moon"})[i],710,yy+28,59,on);rect(787,yy+24,2,66,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,807,yy+30,176,55,29,true,"left",on)
+            local yy=215+(i-1)*105;local on=self.scene==i
+            frame(700,yy,282,88,12,on);icon(({"lotus","book","film","moon"})[i],717,yy+21,46,on);rect(775,yy+15,2,58,on and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK);text(name,789,yy+17,177,54,26,true,"left",on)
         end
         rect(24,669,976,2);frame(24,675,150,35,8);text("Atualizar",24,675,150,35,19,true);frame(182,675,203,35,8);text(self.magic_tcp_poll and "Cancelar busca" or "Cadastrar fitas",182,675,203,35,19,true);frame(393,675,155,35,8);text("Consultar IP",393,675,155,35,19,true);text(self.magic_status or "Controle de iluminação",556,675,440,35,18,false,"right")
     else
@@ -2757,9 +2763,9 @@ function DigitalClock:onPanelTap(_,ges)
         self:_showAlertDetails()
     elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
     elseif self.page==2 then
-        local group_buttons={{25,188,"on"},{221,188,"off"},{417,108,"down"},{533,112,"up"}}
+        local group_buttons={{25,"on"},{271,"off"},{517,"down"},{763,"up"}}
         for _,button in ipairs(group_buttons) do
-            if inside(button[1],88,button[2],44) then self:_controlMagicGroup(button[3]);return true end
+            if inside(button[1],90,236,76) then self:_controlMagicGroup(button[2]);return true end
         end
         if inside(24,675,150,35) then
             self:_resetReturnTimer();self:_startMagicRefresh();return true
@@ -2769,13 +2775,13 @@ function DigitalClock:onPanelTap(_,ges)
             self:_resetReturnTimer();self:_showMagicIPDialog();return true
         end
         for i,l in ipairs(self.lights) do
-            local yy=140+(i-1)*169
+            local yy=182+(i-1)*160
             if inside(25,yy,285,140) then self:_showMagicRegistryDialog(i);return true end
             if inside(315,yy+35,58,70) then self:_toggleMagicPower(i);return true end
             if inside(391,yy+45,49,50) then self:_adjustMagicBrightness(i,-10);return true end
             if inside(551,yy+45,65,50) then self:_adjustMagicBrightness(i,10);return true end
         end
-        for i=1,4 do if inside(687,120+(i-1)*132,312,115) then
+        for i=1,4 do if inside(700,215+(i-1)*105,282,88) then
             self:_showMagicSceneDialog(i);return true
         end end
     end
