@@ -2362,6 +2362,7 @@ function DigitalClock:setupAutoRefreshTime()
                 UIManager:show(self.bat_info_msg)
             end
 
+            if self.panel_open then self:_panelRedraw() end
             UIManager:scheduleIn(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
         end
     end
@@ -2560,7 +2561,9 @@ local function panelPainter(bb,ox,oy,w,h)
     local function outline(x,y,rw,rh,r,stroke,c)
         r=math.floor(math.min(r,rw/2,rh/2))
         stroke=math.min(stroke,r)
+        rect(x,y+r,stroke,rh-2*r,c);rect(x+rw-stroke,y+r,stroke,rh-2*r,c)
         for j=0,rh-1 do
+            if j<r or j>=rh-r then
             local dy=j<r and (r-j-0.5) or j>=rh-r and (j-(rh-r)+0.5) or 0
             local d=r-math.sqrt(math.max(0,r*r-dy*dy))
             if j<stroke or j>=rh-stroke then rect(x+d,y+j,rw-2*d,1,c)
@@ -2569,8 +2572,7 @@ local function panelPainter(bb,ox,oy,w,h)
                 local inner=dy>=ir and rw/2 or r-math.sqrt(math.max(0,ir*ir-dy*dy))
                 if dy>=ir then rect(x+d,y+j,rw-2*d,1,c)
                 else rect(x+d,y+j,inner-d,1,c);rect(x+rw-inner,y+j,inner-d,1,c) end
-            else
-                rect(x,y+j,stroke,1,c);rect(x+rw-stroke,y+j,stroke,1,c)
+            end
             end
         end
     end
@@ -2653,7 +2655,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
     local function weatherNote(x,y,w)
         local msg
         if not self.forecast_stamp then msg="Aguardando previsão"
-        elseif stale or not self.preview.wifi or self:_wifiConnected()==false then
+        elseif stale or not self.preview.wifi or self:_wifiConnected()==false or (self.visual_weather_text or ""):find("(ant.)",1,true) then
             msg="Dados de "..os.date("%d/%m %H:%M",self.forecast_stamp)
         end
         if msg then text(msg,x,y,w,22,17,false,"left") end
@@ -2718,12 +2720,17 @@ function DigitalClock:_paintDisplay(bb,x,y)
         return
     end
     if self.page==1 then
-        text("Kindle Smart Display",34,9,600,49,32,true,"left")
+        text("Kindle",34,9,99,49,31,true,"left")
+        text("Smart Display",134,9,500,49,31,false,"left")
         icon("wifi",817,20,30);rect(860,15,1,36,edge)
-        frame(874,24,35,20,3);rect(910,30,3,8);text(battery(),920,12,71,43,24,false,"right")
+        local charge=battery();local percent=tonumber(charge:match("^(%d+)%%$"))
+        frame(874,24,35,20,3);rect(910,30,3,8)
+        if percent then rect(878,28,27*math.max(0,math.min(100,percent))/100,12) end
+        text(charge,920,12,71,43,24,false,"right")
         if self:_wifiConnected()~=true then rect(814,34,37,2) end
         -- Wallpaper-inspired upper arcs, fading to the white background using
         -- discrete gray levels. No alpha buffers or images are allocated.
+        local palette={};for k=11,15 do palette[k]=panelGray(k) end
         for i=7,1,-1 do
             local xx=58+(i-1)*100
             local ww=342;local rr=165;local y0=100;local hh=440
@@ -2731,8 +2738,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
                 local dy=j<rr and rr-j-0.5 or j>=hh-rr and j-(hh-rr)+0.5 or 0
                 local d=rr-math.sqrt(math.max(0,rr*rr-dy*dy))
                 local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
-                if level<15 then rect(xx+d,y0+j,ww-2*d,1,panelGray(level))
-                else rect(xx+d,y0+j,ww-2*d,1,white) end
+                rect(xx+d,y0+j,ww-2*d,1,palette[level] or white)
             end
         end
         local hm=os.date("%H%M")
@@ -2775,14 +2781,22 @@ function DigitalClock:_paintDisplay(bb,x,y)
         for i,l in ipairs(self.lights) do
             local yy=d.y+(i-1)*d.step
             card(d.x,yy,d.w,d.h,24,pale)
-            icon(i==1 and "ksd_bed" or "strip",56,yy+41,45)
+            if i==1 then icon("ksd_bed",56,yy+41,45)
+            elseif i==2 then
+                rect(57,yy+51,44,2);rect(57,yy+56,44,2)
+                rect(63,yy+58,2,24);rect(94,yy+58,2,24)
+            else
+                outline(60,yy+45,38,34,5,2,black)
+                rect(60,yy+56,38,2);rect(60,yy+67,38,2)
+                rect(77,yy+45,2,12);rect(69,yy+56,2,12);rect(88,yy+56,2,12);rect(77,yy+67,2,12)
+            end
             text(l.name,125,yy+13,256,48,33,true,"left")
             local status=l.status or "A consultar"
             if l.on==true then status="Ligada · "..(l.level and ("~"..l.level.."%") or "—")
             elseif l.on==false then status="Desligada" end
             text(status,125,yy+62,256,35,24,false,"left")
-            frame(p.x,yy+p.y,p.w,p.h,18,l.on==true)
-            icon("power",p.x+21,yy+p.y+20,30,l.on==true)
+            outline(p.x,yy+p.y,p.w,p.h,18,2,black)
+            icon("power",p.x+21,yy+p.y+20,30)
         end
         for _,b in ipairs(MAGIC_LAYOUT.group) do
             card(b.x,b.y,b.w,b.h,24,b.action=="on" and pale or white,black)
