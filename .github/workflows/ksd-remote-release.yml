@@ -1,6 +1,8 @@
 name: KSD - Publicacao remota protegida
 
 on:
+  issues:
+    types: [opened]
   workflow_dispatch:
     inputs:
       candidate_commit:
@@ -33,10 +35,19 @@ env:
 
 jobs:
   preview:
-    if: github.ref == 'refs/heads/main' && github.repository == 'cleitonguedes88-wq/kindle-smart-display'
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 'cleitonguedes88-wq/kindle-smart-display' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && github.event.action == 'opened' &&
+      github.event.issue.title == 'KSD Remote Release Request' &&
+      github.event.issue.author_association == 'OWNER' &&
+      github.event.sender.login == 'cleitonguedes88-wq'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      candidate: ${{ steps.request.outputs.candidate }}
+      payload: ${{ steps.request.outputs.payload }}
+      version: ${{ steps.request.outputs.version }}
       expires: ${{ steps.prepare.outputs.expires }}
       manifest_sha256: ${{ steps.prepare.outputs.manifest_sha256 }}
       sequence: ${{ steps.prepare.outputs.sequence }}
@@ -49,6 +60,9 @@ jobs:
           git remote add origin https://github.com/cleitonguedes88-wq/kindle-smart-display.git
           git fetch --no-tags origin "$GITHUB_SHA"
           git checkout --detach "$GITHUB_SHA"
+      - name: Validar solicitacao e fixar parametros
+        id: request
+        run: python3 -B tests/remote_release_request.py
       - name: Conferir candidato e gerar manifesto
         id: prepare
         run: python3 -B tests/prepare_remote_release.py
@@ -63,7 +77,13 @@ jobs:
   sign:
     name: Assinar candidato aprovado e preparar branch
     needs: preview
-    if: github.ref == 'refs/heads/main' && github.repository == 'cleitonguedes88-wq/kindle-smart-display' && !inputs.preview_only
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 'cleitonguedes88-wq/kindle-smart-display' &&
+      (github.event_name == 'issues' || (github.event_name == 'workflow_dispatch' && !inputs.preview_only))
+    env:
+      CANDIDATE_SHA: ${{ needs.preview.outputs.candidate }}
+      PAYLOAD_SHA256: ${{ needs.preview.outputs.payload }}
+      RELEASE_VERSION: ${{ needs.preview.outputs.version }}
     environment: ksd-production
     runs-on: ubuntu-24.04
     timeout-minutes: 10
