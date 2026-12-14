@@ -2810,7 +2810,7 @@ function DigitalClock:onPanelTap(_,ges)
         for _,b in ipairs(MAGIC_LAYOUT.group) do
             if inside(b.x,b.y,b.w,b.h) then self:_controlMagicGroup(b.action);return true end
         end
-        if inside(25,120,448,64) or inside(514,686,486,32) then
+        if inside(25,120,448,64) or inside(514,686,486,24) then
             self:_showMagicControls();return true
         end
         local d,p=MAGIC_LAYOUT.device,MAGIC_LAYOUT.power
