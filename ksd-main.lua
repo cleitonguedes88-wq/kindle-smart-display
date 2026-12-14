@@ -1031,7 +1031,7 @@ local function queryMagicState(ip,limit)
 end
 
 function DigitalClock:_showMagicIPDialog()
-    self:_cancelMagicScan()
+    self:_cancelMagicRefresh();self:_cancelMagicScan()
     if not self.preview.wifi or self:_wifiState()==false then
         UIManager:show(InfoMessage:new{text="Conecte o Kindle à rede Wi-Fi local.",timeout=4});return
     end
@@ -1039,7 +1039,7 @@ function DigitalClock:_showMagicIPDialog()
     local dialog
     dialog=InputDialog:new{
         title="Consultar IP — Magic Home",input=self.magic_last_ip or "",input_type="text",
-        buttons={{{text="Cancelar",id="close",callback=function() UIManager:close(dialog); self:_resetReturnTimer() end},
+        buttons={{{text="Cancelar",id="close",callback=function() UIManager:close(dialog); self:_resetReturnTimer();self:_refreshMagicAfterInteraction() end},
         {text="Consultar",is_enter_default=true,callback=function()
             local ip=privateMagicIP(dialog:getInputText())
             if not ip then UIManager:show(InfoMessage:new{text="Digite um IPv4 privado válido.",timeout=3});return end
@@ -1057,7 +1057,7 @@ function DigitalClock:_showMagicIPDialog()
                 message="IP: "..ip.."\nFalha: "..tostring(err).."\nConfira a rede local e o IP. Nenhuma fita acionada."
             end
             self:_resetReturnTimer();self:_panelRedraw()
-            UIManager:show(InfoMessage:new{text=message})
+            UIManager:show(InfoMessage:new{text=message});self:_refreshMagicAfterInteraction()
         end}}},
     }
     UIManager:show(dialog);dialog:onShowKeyboard()
@@ -1130,16 +1130,17 @@ function DigitalClock:_applyMagicReading(i,state,err)
     end
 end
 local magicPowerIdentity
-function DigitalClock:_startMagicRefresh()
+function DigitalClock:_startMagicRefresh(preserve)
     self:_cancelMagicRefresh()
     self:_cancelMagicScan()
     if not self:_magicVisible() then return end
-    self:_invalidateMagicStates()
-    self.scene=0
+    local previous_scene=preserve and self.scene or 0
+    if not preserve then self:_invalidateMagicStates();self.scene=0 end
     local total=0
     for i=1,3 do if self.magic_registry[tostring(i)] then total=total+1 end end
-    if total==0 then self.magic_status="Use Cadastrar fitas";self:_panelRedraw();return end
+    if total==0 then self:_invalidateMagicStates();self.scene=0;self.magic_status="Use Cadastrar fitas";self:_panelRedraw();return end
     if not self:_magicOnline() then
+        self:_invalidateMagicStates();self.scene=0
         for i,l in ipairs(self.lights) do if self.magic_registry[tostring(i)] then l.status="Wi-Fi indisponível" end end
         self.magic_status="Wi-Fi indisponível";self:_panelRedraw();return
     end
@@ -1149,14 +1150,15 @@ function DigitalClock:_startMagicRefresh()
     callback=function()
         if self.magic_refresh~=callback then return end
         if not self:_magicVisible() or not self:_magicOnline() then
-            self:_cancelMagicRefresh(); self:_invalidateMagicStates();self.magic_status="Consulta interrompida"
+            self:_cancelMagicRefresh(); self:_invalidateMagicStates();self.scene=0;self.magic_status="Consulta interrompida"
             if self:_magicVisible() then self:_panelRedraw() end
             return
         end
         repeat index=index+1 until index>3 or self.magic_registry[tostring(index)]
         if index>3 then
             self.magic_refresh=nil
-            self.magic_status=good.."/"..total.." OK · controle ativo"
+            self.scene=(previous_scene~=0 and self:_magicSceneStillMatches(previous_scene)) and previous_scene or 0
+            self.magic_status=good.."/3 OK · "..(good==3 and "controle ativo" or good==0 and "indisponível" or "controle parcial")
             self:_panelRedraw();return
         end
         local entry=self.magic_registry[tostring(index)]
@@ -1184,6 +1186,14 @@ function DigitalClock:_startMagicRefresh()
     self.magic_refresh=callback
     self:_panelRedraw();UIManager:scheduleIn(0.15,callback)
 end
+
+-- One read-only pass after each completed interaction; never interrupt a wizard or scan.
+function DigitalClock:_refreshMagicAfterInteraction()
+    if not self:_magicVisible() or self.magic_refresh or self.magic_tcp_poll
+        or self.magic_wizard or self.magic_udp or self.magic_poll then return end
+    self:_startMagicRefresh(true)
+end
+
 function DigitalClock:_saveMagicRegistry(index,entry)
     local old=self.magic_registry
     local next_registry=cleanMagicRegistry(old)
@@ -1598,6 +1608,18 @@ local function magicSceneMatches(state,target)
     if not target.on then return true end
     return magicBrightnessMatches(state,target)
 end
+function DigitalClock:_magicSceneStillMatches(index)
+    local target=cleanMagicScenes(self.magic_scenes)[tostring(index)]
+    if not target then return false end
+    for i=1,3 do
+        local entry=self.magic_registry[tostring(i)]
+        local light=self.lights[i]
+        local want=target[tostring(i)]
+        if not entry or not light or not want or magicMAC(entry.mac)~=want.mac
+            or not magicSceneMatches(light.magic_state,want) then return false end
+    end
+    return true
+end
 function DigitalClock:_magicSceneNotice(msg)
     self:_resetReturnTimer();self:_panelRedraw()
     UIManager:show(InfoMessage:new{text=msg})
@@ -1760,7 +1782,7 @@ end
 function DigitalClock:_showMagicControls(index)
     if self.magic_wizard then return end
     if self.magic_tcp_poll then
-        self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw();return
+        self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw();self:_refreshMagicAfterInteraction();return
     end
     local ButtonDialog=require("ui/widget/buttondialog")
     local dialog
@@ -1776,8 +1798,8 @@ function DigitalClock:_showMagicControls(index)
     local rows
     if index then
         rows={
-            {button("− 10%",function() self:_adjustMagicBrightness(index,-10) end),
-             button("+ 10%",function() self:_adjustMagicBrightness(index,10) end)},
+            {button("− 10%",function() self:_adjustMagicBrightness(index,-10);self:_refreshMagicAfterInteraction() end),
+             button("+ 10%",function() self:_adjustMagicBrightness(index,10);self:_refreshMagicAfterInteraction() end)},
             {button("Cadastrar / editar fita",function() self:_showMagicRegistryDialog(index) end)},
         }
     else
@@ -1787,7 +1809,7 @@ function DigitalClock:_showMagicControls(index)
             {button("Consultar IP",function() self:_showMagicIPDialog() end)},
         }
     end
-    rows[#rows+1]={{text="Fechar",callback=close}}
+    rows[#rows+1]={{text="Fechar",callback=function() if close() then self:_refreshMagicAfterInteraction() end end}}
     self:_cancelReturnTimer()
     dialog=ButtonDialog:new{title=index and self.lights[index].name or "Dispositivos · opções",
         buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
@@ -1808,11 +1830,11 @@ function DigitalClock:_showMagicSceneDialog(index)
         UIManager:show(self.magic_wizard)
     end
     local rows={}
-    if saved then rows[#rows+1]={{text="Aplicar cena",callback=function() close();self:_applyMagicScene(index) end}} end
+    if saved then rows[#rows+1]={{text="Aplicar cena",callback=function() close();self:_applyMagicScene(index);self:_refreshMagicAfterInteraction() end}} end
     rows[#rows+1]={{text=saved and "Substituir pela iluminação atual" or "Salvar iluminação atual",callback=function()
-        show("Salvar "..MAGIC_SCENE_NAMES[index].."?\n"..(saved and "Substitui a cena anterior.\n" or "").."Apenas consulta as três fitas.",{{{text="Cancelar",callback=close},{text="Salvar",callback=function() close();self:_captureMagicScene(index) end}}})
+        show("Salvar "..MAGIC_SCENE_NAMES[index].."?\n"..(saved and "Substitui a cena anterior.\n" or "").."Apenas consulta as três fitas.",{{{text="Cancelar",callback=function() close();self:_refreshMagicAfterInteraction() end},{text="Salvar",callback=function() close();self:_captureMagicScene(index);self:_refreshMagicAfterInteraction() end}}})
     end}}
-    rows[#rows+1]={{text="Cancelar",callback=close}}
+    rows[#rows+1]={{text="Cancelar",callback=function() close();self:_refreshMagicAfterInteraction() end}}
     local previous=saved and (index==1 or index==3) and ("\nO espaço antes chamado "..MAGIC_LEGACY_NAMES[index].." mantém a configuração salva. Confira ou substitua.") or ""
     show(MAGIC_SCENE_NAMES[index]..(saved and " — salva" or " — não configurada")..previous,rows)
 end
@@ -1946,6 +1968,7 @@ function DigitalClock:_startMagicTCPScan()
         else
             UIManager:show(InfoMessage:new{text=(expired and 'Tempo limite da busca. ' or '')..
                 'Encontradas '..#results..' de 3. Confira as fitas ou use Consultar IP. Cadastro anterior preservado.'})
+            self:_refreshMagicAfterInteraction()
         end
     end
     local poll
@@ -2817,7 +2840,9 @@ function DigitalClock:onPanelTap(_,ges)
     elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
     elseif self.page==2 then
         for _,b in ipairs(MAGIC_LAYOUT.group) do
-            if inside(b.x,b.y,b.w,b.h) then self:_controlMagicGroup(b.action);return true end
+            if inside(b.x,b.y,b.w,b.h) then
+                self:_controlMagicGroup(b.action);self:_refreshMagicAfterInteraction();return true
+            end
         end
         if inside(25,120,448,64) or inside(514,686,486,24) then
             self:_showMagicControls();return true
@@ -2825,15 +2850,18 @@ function DigitalClock:onPanelTap(_,ges)
         local d,p=MAGIC_LAYOUT.device,MAGIC_LAYOUT.power
         for i,l in ipairs(self.lights) do
             local yy=d.y+(i-1)*d.step
-            if inside(p.x,yy+p.y,p.w,p.h) then self:_toggleMagicPower(i);return true end
+            if inside(p.x,yy+p.y,p.w,p.h) then
+                self:_toggleMagicPower(i);self:_refreshMagicAfterInteraction();return true
+            end
             if inside(d.x,yy,d.w,d.h) then self:_showMagicControls(i);return true end
         end
         local q=MAGIC_LAYOUT.scene
         for i,b in ipairs(MAGIC_LAYOUT.scenes) do
             if inside(q.x+(i-1)*q.step,q.y,q.w,q.h) then
-                self:_showMagicSceneDialog(b.index);return true
+                self:_showMagicSceneDialog(b.index);self:_refreshMagicAfterInteraction();return true
             end
         end
+        self:_refreshMagicAfterInteraction()
     end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then self:_startMagicRefresh() end
