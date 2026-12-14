@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.4.5 (base V1.3.0).
+-- Kindle Smart Display — V1.5.0 (base V1.4.5).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -219,7 +219,7 @@ local function fetchWeather()
     local function num(v) return tonumber(v) and tostring(math.floor(tonumber(v)+0.5)) or "?" end
     lines[#lines+1] = table.concat({"C",num(temp),num(code),num(low),num(high),num(current.apparent_temperature),num(current.relative_humidity_2m),num(current.wind_speed_10m),num(current.wind_direction_10m),num(current.is_day)}, "|")
     local hourly = result.hourly or {}
-    for i=1,math.min(24,#(hourly.time or {})) do
+    for i=1,math.min(48,#(hourly.time or {})) do
         lines[#lines+1]=table.concat({"H",hourly.time[i],num((hourly.temperature_2m or {})[i]),num((hourly.weather_code or {})[i]),num((hourly.is_day or {})[i])},"|")
     end
     for i=1,math.min(7,#(daily.time or {})) do
@@ -768,7 +768,8 @@ function DigitalClock:showClock()
         band:setText(text)
         return band
     end
-    self.weather_band = makeBand(WEATHER_CITY .. " | Consultando previsão...", "unknown")
+    self.visual_weather_text = WEATHER_CITY .. " | Consultando previsão..."
+    self.weather_band = makeBand(self.visual_weather_text, "unknown")
     self.date_band = makeBand(date_text, date_icon)
     local weather_band, date_band = self.weather_band, self.date_band
     local weather_height, date_height = band_height, band_height
@@ -807,6 +808,14 @@ function DigitalClock:showClock()
         self.centered_container,
     }
 
+    -- Dirty rectangles follow the new painted reference grid, not the legacy widget bands.
+    local function visualRegion(y,h)
+        local top=math.floor(y*self.dimen.h/758)
+        return Geom:new{x=0,y=top,w=self.dimen.w,h=math.ceil((y+h)*self.dimen.h/758)-top}
+    end
+    self.weather_dimen=visualRegion(0,132)
+    self.time_dimen=visualRegion(142,416)
+    self.date_dimen=visualRegion(558,144)
     self.powerd = Device:getPowerDevice()
     self:_applyFrontlight(self.preview.brightness)
 
@@ -825,6 +834,7 @@ function DigitalClock:_setWeatherText(text, code)
         -- show the minimum and maximum immediately below it, with no blank line.
         local first, second = text:match("^(.-) | Mín (.*)$")
         if first then text = first .. "\nMín. " .. second:gsub("Máx ", "Máx. ") end
+        self.visual_weather_text=text
         self.weather_band:setText(text)
         UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.weather_dimen or self.dimen)
     end
@@ -2447,7 +2457,7 @@ function DigitalClock:_parseForecast(payload, stamp)
             for i=2,10 do if not numeric(a[i],i>=6) then return false end end
             f.current=a
         elseif a[1]=="H" then
-            if #a~=5 or #f.hourly>=24 or not dateValid(a[2],true) then return false end
+            if #a~=5 or #f.hourly>=48 or not dateValid(a[2],true) then return false end
             for i=3,5 do if not numeric(a[i],true) then return false end end
             f.hourly[#f.hourly+1]=a
         elseif a[1]=="D" then
@@ -2536,6 +2546,25 @@ local function weekday(date)
     return ({"Dom","Seg","Ter","Qua","Qui","Sex","Sáb"})[os.date("*t",t).wday],d.."/"..m
 end
 
+-- Flat 4-bit E-Ink palette. All colors are opaque; no gradients, alpha or images.
+local function panelGray(level)
+    local ok,color=pcall(function() return Blitbuffer.Color8(level*17) end)
+    if ok and color then return color end
+    if level>=13 then return Blitbuffer.COLOR_GRAY_E or Blitbuffer.COLOR_WHITE end
+    return level>=8 and Blitbuffer.COLOR_GRAY or Blitbuffer.COLOR_BLACK
+end
+local SETTINGS_LAYOUT={
+    mode={x=310,y=136,w=216,h=76,step=228,values={"day","night","auto"}},
+    toggle={x=310,y=244,w=330,h=68,stepx=342,stepy=77,
+        keys={"wifi","eco","auto","startup","alerts"}},
+    minus={x=330,y=515,w=50,h=43},plus={x=930,y=515,w=50,h=43},
+    slider={x=398,y=515,w=514,h=43},
+    timeout={x=310,y=580,w=330,h=83},interval={x=652,y=580,w=330,h=83},
+}
+local function settingsToggleRect(i)
+    local t=SETTINGS_LAYOUT.toggle
+    return t.x+((i-1)%2)*t.stepx,t.y+math.floor((i-1)/2)*t.stepy,t.w,t.h
+end
 local MAGIC_LAYOUT={
     device={x=25,y=222,w=448,h=126,step=147},
     power={x=379,y=27,w=76,h=72},
@@ -2554,90 +2583,145 @@ function DigitalClock:_paintDisplay(bb,x,y)
         if weather then
             rect(655,20,2,44); icon("pin",675,23,36); text(WEATHER_CITY,718,15,170,50,26,true,"left"); rect(896,20,2,44)
         end
-        text(os.date("%H:%M"),910,15,86,50,29,true,"right"); rect(24,78,976,2)
+        text(os.date("%H:%M"),910,15,86,50,29,true,"right"); rect(24,78,976,1,panelGray(12))
     end
     local function dots()
         for i=1,4 do dot(452+(i-1)*40,733,8,self.page==i) end
     end
     rect(0,0,1024,758,Blitbuffer.COLOR_WHITE)
+    local white,black=Blitbuffer.COLOR_WHITE,Blitbuffer.COLOR_BLACK
+    local tones={panelGray(14),panelGray(12),panelGray(10),panelGray(8),panelGray(6),panelGray(3),black}
+    local pale=tones[1]
+    local function layers(xx,yy,ww,hh,count,radius)
+        local step=math.floor(ww*0.105)
+        local width=ww-step*(count-1)
+        for i=count,1,-1 do roundfill(xx+(i-1)*step,yy,width,hh,radius,tones[i]) end
+    end
+    local function softline(xx,yy,ww) rect(xx,yy,ww,1,tones[2]) end
     if self.settings_open then
         header(false)
-        icon("gear",28,98,37);text("Configurações",80,90,560,55,34,true,"left")
+        layers(32,130,242,145,6,48)
+        text("Kindle",32,292,245,58,44,true,"left")
+        text("Smart Display",32,348,245,43,30,false,"left")
+        softline(32,405,236)
+        icon("gear",32,426,28);text("Configurações",70,417,205,45,24,true,"left")
         local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
-        text(ok and tonumber(capacity) and (capacity.."%") or "—",850,90,146,55,29,true,"right")
-        local keys={"wifi","night","eco","auto","startup","alerts"}
-        local names={"Wi-Fi","Modo noturno","Economia","Retorno auto.","Inicialização auto.","Alertas do clima"}
-        local icons={"wifi","moon","leaf","clock","power","alert"}
-        for i=1,6 do
-            local xx=28+((i-1)%3)*328;local yy=147+math.floor((i-1)/3)*142;local on=self.preview[keys[i]]
-            if i==1 then
+        text("Bateria: "..(ok and tonumber(capacity) and capacity.."%" or "—"),32,474,245,38,21,false,"left")
+        text("Wi-Fi: "..(self:_wifiConnected()==true and "Conectado" or "Sem conexão"),32,516,245,38,21,false,"left")
+        rect(290,112,1,558,tones[2])
+        text("MODO DE EXIBIÇÃO",310,96,672,35,23,true,"left")
+        local m=SETTINGS_LAYOUT.mode
+        local modeLabels={"Dia","Noite","Automático"}
+        local modeIcons={"sun","moon","clock"}
+        for i,v in ipairs(m.values) do
+            local xx=m.x+(i-1)*m.step
+            local on=self.preview.night_mode==v
+            roundfill(xx,m.y,m.w,m.h,24,on and black or pale)
+            icon(modeIcons[i],xx+14,m.y+21,34,on)
+            text(modeLabels[i],xx+56,m.y+5,m.w-67,m.h-10,24,true,"left",on)
+        end
+        text("PREFERÊNCIAS",310,213,672,30,22,true,"left")
+        local names={"Wi-Fi","Economia de energia","Retorno automático","Inicialização automática","Alertas do clima"}
+        local icons={"wifi","leaf","clock","power","alert"}
+        for i,k in ipairs(SETTINGS_LAYOUT.toggle.keys) do
+            local xx,yy,ww,hh=settingsToggleRect(i)
+            local on=self.preview[k]
+            local status=on and "Ativado" or "Desativado"
+            if k=="wifi" then
                 local state=self:_wifiState()
-                if state~=nil then on=state end
-            elseif i==2 then on=self.preview.night_mode ~= "day" end
-            frame(xx,yy,312,128,15,on);icon(icons[i],xx+16,yy+34,52,on)
-            text(names[i],xx+83,yy+20,217,44,24,true,"left",on)
-            local status = on and "Ativado" or "Desativado"
-            if i==1 then
-                local state=self:_wifiState()
+                if state~=nil then on=state;status=state and "Ativado" or "Desativado" end
                 if state==nil then status="Indisponível"
                 elseif state and self:_wifiConnected()==false then status="Sem conexão"
                 elseif not state and self.preview.wifi and (self.wifi_waits or 0)>0 then status="Conectando..." end
-            elseif i==2 then
-                status = self.preview.night_mode=="auto" and (self.night_active and "Auto. · Noite" or "Auto. · Dia")
-                    or (self.preview.night_mode=="night" and "Manual · Noite" or "Manual · Dia")
-            elseif i==6 then status=self:_alertStatus()
-            end
-            text(status,xx+83,yy+63,217,42,21,false,"left",on)
+            elseif k=="alerts" then status=self:_alertStatus() end
+            roundfill(xx,yy,ww,hh,17,pale)
+            icon(icons[i],xx+12,yy+20,34)
+            text(names[i],xx+54,yy+3,ww-116,37,22,true,"left")
+            text(status,xx+54,yy+39,ww-116,27,18,false,"left")
+            roundfill(xx+ww-59,yy+25,47,25,13,on and black or tones[3])
+            roundfill(xx+ww-(on and 34 or 56),yy+28,19,19,10,white)
         end
-        frame(28,438,968,112,15);icon("sun",47,450,31);text("Iluminação da tela",90,444,700,42,25,true,"left")
-        text(self.preview.brightness.."%",865,444,107,42,25,true,"right")
-        frame(49,491,54,43,8);text("−",49,491,54,43,30,true);frame(921,491,54,43,8);text("+",921,491,54,43,30,true)
-        rect(132,507,760,10,Blitbuffer.COLOR_GRAY);rect(132,507,760*self.preview.brightness/100,10);dot(132+760*self.preview.brightness/100,512,12,true)
-        local secs=self.preview.timeout;local label=secs==30 and "30 segundos" or secs==60 and "1 minuto" or (secs/60).." minutos"
-        for i,v in ipairs({{"Retorno ao relógio",label},{"Atualização do clima",self.preview.interval.." minutos"}}) do
-            local xx=28+(i-1)*492;frame(xx,566,476,115,14);text(v[1],xx+20,574,436,36,24,true,"left");frame(xx+20,615,436,49,8);text(v[2],xx+36,615,360,49,25,false,"left");text("⌄",xx+407,615,36,49,24,true)
+        local minus,plus,sl=SETTINGS_LAYOUT.minus,SETTINGS_LAYOUT.plus,SETTINGS_LAYOUT.slider
+        text("Iluminação da tela",310,480,490,35,24,true,"left")
+        text(self.preview.brightness.."%",850,480,132,35,24,true,"right")
+        for i,b in ipairs({minus,plus}) do
+            roundfill(b.x,b.y,b.w,b.h,15,pale)
+            text(i==1 and "−" or "+",b.x,b.y,b.w,b.h,30,true)
         end
-        rect(28,699,968,2);text(self:_preferencesStatus(),28,707,400,40,18,false,"left");text("⌃",470,704,84,44,28,true);frame(585,708,265,38,8);text("Buscar atualizações",590,708,255,38,19,true);text("V1.4.5",860,707,136,40,20,false,"right")
+        roundfill(sl.x,sl.y+17,sl.w,9,5,tones[2])
+        roundfill(sl.x,sl.y+17,sl.w*self.preview.brightness/100,9,5,black)
+        dot(sl.x+sl.w*self.preview.brightness/100,sl.y+21,11,true)
+        local secs=self.preview.timeout
+        local label=secs==30 and "30 segundos" or secs==60 and "1 minuto" or (secs/60).." minutos"
+        for _,v in ipairs({{SETTINGS_LAYOUT.timeout,"Retorno ao relógio",label},{SETTINGS_LAYOUT.interval,"Atualização do clima",self.preview.interval.." minutos"}}) do
+            local b=v[1];roundfill(b.x,b.y,b.w,b.h,18,pale)
+            text(v[2],b.x+14,b.y+5,b.w-28,34,22,true,"left")
+            text(v[3],b.x+14,b.y+39,b.w-50,36,23,false,"left")
+            text("⌄",b.x+b.w-36,b.y+39,25,36,23,true)
+        end
+        softline(28,699,968)
+        text(self:_preferencesStatus(),28,707,400,40,18,false,"left")
+        text("⌃",470,704,84,44,28,true)
+        roundfill(585,708,265,38,19,black)
+        text("Buscar atualizações",590,708,255,38,19,true,nil,true)
+        text("V1.5.0",860,707,136,40,20,false,"right")
         return
     end
     if self.page==1 then
-        self[1]:paintTo(bb,x,y)
-        local active=self:_activeAlerts()
-        self.alert_hit=nil
-        if #active>0 then
-            local top=(self.time_dimen.y+self.time_dimen.h)*758/self.dimen.h
-            local bottom=self.date_dimen.y*758/self.dimen.h
-            local height=math.min(48,bottom-top-6)
-            if height>=18 then
-                local yy=top+(bottom-top-height)/2
-                local a=active[1]
-                frame(52,yy,920,height,8)
-                icon("alert",64,yy+3,math.min(32,height-6))
-                local old=self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false
-                text((old and "Aviso anterior · " or "INMET · ")..a[3].." · "..a[4].." · Toque",105,yy,850,height,23,true)
-                self.alert_hit={52,yy,920,height}
-            end
+        local first,second=(self.visual_weather_text or WEATHER_CITY):match("^([^\n]*)\n(.*)$")
+        text("Kindle Smart Display",28,21,235,48,26,true,"left")
+        text("V1.5.0",28,70,235,34,20,false,"left")
+        rect(270,24,1,80,tones[2])
+        icon(self.weather_band and self.weather_band.icon or "unknown",286,43,46)
+        text(first or self.visual_weather_text or WEATHER_CITY,342,20,460,50,28,true,"left")
+        if second then text(second,342,70,460,35,22,false,"left") end
+        rect(814,24,1,80,tones[2])
+        icon("wifi",831,36,31)
+        text(self:_wifiConnected()==true and "Wi-Fi" or "Offline",871,25,123,44,22,false,"left")
+        local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
+        text("Bateria: "..(ok and tonumber(capacity) and capacity.."%" or "—"),830,70,166,34,20,false,"left")
+        softline(28,124,968)
+        layers(76,155,872,392,7,112)
+        local hm=os.date("%H%M")
+        for i=1,2 do
+            local xx=i==1 and 134 or 532
+            roundfill(xx,233,358,246,36,black)
+            text(hm:sub(i*2-1,i*2),xx+8,235,342,240,194,true,nil,true)
+            rect(xx+3,355,352,2,tones[4])
         end
+        text(":",492,233,40,246,88,true,nil,true)
+        local date,di=self:_getDateString()
+        local main,extra=date:match("^([^\n]*)\n(.*)$")
+        icon(di or "calendar",35,609,47)
+        text(main or date,99,594,885,52,31,true,"left")
+        if extra then text(extra,99,646,885,40,23,false,"left") end
+        self.alert_hit=nil
+        local active=self:_activeAlerts()
+        if #active>0 then
+            local a=active[1];local old=self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false
+            roundfill(52,557,920,37,18,pale)
+            icon("alert",64,563,26)
+            text((old and "Aviso anterior · " or "INMET · ")..a[3].." · "..a[4].." · Toque",98,557,862,37,20,true)
+            self.alert_hit={52,557,920,37}
+        end
+        softline(28,704,968)
         dots();return
     end
     if self.page==2 then
         header(false)
-        local gray=Blitbuffer.COLOR_GRAY_E
-        if not gray then
-            local ok,value=pcall(function() return Blitbuffer.Color8(238) end)
-            gray=ok and value or Blitbuffer.COLOR_WHITE
-        end
-        rect(490,128,1,516)
-        icon("ksd_bulb",30,122,43);text("Dispositivos",88,126,340,40,31,true,"left")
-        icon("ksd_chevron",430,132,32);rect(25,182,448,2)
-        icon("ksd_group",520,122,43);text("Grupo",590,126,350,40,31,true,"left")
-        icon("ksd_chevron",961,132,32);rect(514,182,486,2)
+        local gray=pale
+        rect(490,128,1,516,tones[2])
+        icon("ksd_bulb",30,122,43);text("Dispositivos",88,126,340,40,30,true,"left")
+        icon("ksd_chevron",430,132,32);softline(25,182,448)
+        icon("ksd_group",520,122,43);text("Grupo",590,126,350,40,30,true,"left")
+        icon("ksd_chevron",961,132,32);softline(514,182,486)
+        layers(520,195,470,190,6,60)
         local d,p=MAGIC_LAYOUT.device,MAGIC_LAYOUT.power
         for i,l in ipairs(self.lights) do
             local yy=d.y+(i-1)*d.step
-            roundfill(d.x,yy,d.w,d.h,18,gray)
-            icon("strip",48,yy+24,72);rect(124,yy+25,1,76)
-            text(string.upper(l.name),149,yy+20,220,40,28,true,"left")
+            roundfill(d.x,yy,d.w,d.h,30,gray)
+            icon(i==1 and "ksd_bed" or "strip",48,yy+24,72)
+            text(l.name,149,yy+20,220,40,30,true,"left")
             local status=l.status or "A consultar"
             if l.on==true then status="Ligada · "..(l.level and ("~"..l.level.."%") or "—")
             elseif l.on==false then status="Desligada · 0%" end
@@ -2646,48 +2730,84 @@ function DigitalClock:_paintDisplay(bb,x,y)
             icon("power",p.x+19,yy+p.y+16,38,l.on==true)
         end
         for _,b in ipairs(MAGIC_LAYOUT.group) do
-            frame(b.x,b.y,b.w,b.h,20,true)
-            icon("power",b.x+(b.w-49)/2,b.y+13,49,true)
-            text(b.label,b.x+8,b.y+72,b.w-16,42,24,true,nil,true)
+            local on=b.action=="on"
+            roundfill(b.x,b.y,b.w,b.h,30,on and black or pale)
+            icon("power",b.x+(b.w-49)/2,b.y+13,49,on)
+            text(b.label,b.x+8,b.y+72,b.w-16,42,24,true,nil,on)
         end
         icon("ksd_grid",520,419,43);text("Cenas",590,423,350,40,31,true,"left")
-        icon("ksd_chevron",961,429,32);rect(514,475,486,2)
+        icon("ksd_chevron",961,429,32);softline(514,475,486)
         local q=MAGIC_LAYOUT.scene
         for i,b in ipairs(MAGIC_LAYOUT.scenes) do
             local xx=q.x+(i-1)*q.step;local on=self.scene==b.index
-            roundfill(xx,q.y,q.w,q.h,15,on and Blitbuffer.COLOR_BLACK or gray)
+            roundfill(xx,q.y,q.w,q.h,26,on and black or gray)
             icon(b.icon,xx+(q.w-49)/2,q.y+13,49,on)
             text(MAGIC_SCENE_NAMES[b.index],xx+3,q.y+68,q.w-6,30,20,false,nil,on)
         end
-        rect(24,681,976,2)
+        softline(24,681,976)
         text(self.magic_status or "Controle de iluminação",514,686,486,32,18,false,"right")
     else
         header(true)
         local f=self.forecast or {hourly={},daily={}};local c=f.current or {}
         if self.page==3 then
-            icon(iconFor(c[3],c[10]),35,132,240);rect(296,128,2,235);rect(677,128,2,235)
-            text(unit(c[2],"°C"),310,140,350,136,129,true);text(labelFor(c[3]),306,280,360,43,29,true);text("Sensação térmica: "..unit(c[6],"°C"),306,325,360,38,26,false)
-            icon("thermo",700,131,55);text("Máx: "..unit(c[5],"°C"),773,130,223,42,29,true,"left");text("Mín: "..unit(c[4],"°C"),773,171,223,42,29,true,"left")
-            icon("wind",700,235,55);text("Vento: "..unit(c[8]," km/h"),773,230,223,55,26,true,"left");icon("drop",700,306,55);text("Umidade: "..unit(c[7],"%"),773,303,223,55,26,true,"left")
-            rect(24,394,976,2)
-            local hours={};local day=os.date("%Y-%m-%d");local now=tonumber(os.date("%H"))
-            for _,v in ipairs(f.hourly) do if v[2]:sub(1,10)==day and tonumber(v[2]:sub(12,13)) and tonumber(v[2]:sub(12,13))>=now then hours[#hours+1]=v end end
-            if #hours==0 then text("Previsão por hora indisponível",24,445,976,120,28,true) end
-            for i=1,math.min(7,#hours) do
-                local v=hours[i];local xx=18+(i-1)*142;frame(xx,435,132,229,17);text(v[2]:sub(12,16),xx+4,445,124,55,32,true);icon(iconFor(v[4],v[5]),xx+25,504,82);text(unit(v[3],"°C"),xx+4,599,124,54,37,true)
+            layers(28,114,640,286,6,95)
+            text(WEATHER_CITY,53,141,260,41,30,true,"left")
+            text("Agora",53,184,235,28,22,false,"left")
+            text(unit(c[2],"°C"),48,211,265,96,83,true,"left")
+            text(labelFor(c[3]),53,306,260,35,25,true,"left")
+            icon(iconFor(c[3],c[10]),55,345,48)
+            text("Sensação: "..unit(c[6],"°C"),111,345,203,43,18,false,"left")
+            rect(685,116,1,286,tones[2])
+            local details={{"thermo","Máx.",unit(c[5],"°C")},{"thermo","Mín.",unit(c[4],"°C")},{"drop","Umidade",unit(c[7],"%")},{"wind","Vento",unit(c[8]," km/h")}}
+            for i,v in ipairs(details) do
+                local yy=116+(i-1)*73
+                icon(v[1],706,yy+10,40)
+                text(v[2],758,yy,238,30,21,false,"left")
+                text(v[3],758,yy+28,238,40,31,true,"left")
             end
+            text("Previsão por horário",28,420,968,40,30,true,"left")
+            local hours={};local now=os.date("%Y-%m-%dT%H:00")
+            for _,v in ipairs(f.hourly) do if v[2]>=now then hours[#hours+1]=v end end
+            table.sort(hours,function(a,b)return a[2]<b[2] end)
+            if #hours==0 then text("Previsão por hora indisponível",24,478,976,120,28,true) end
+            for i=1,math.min(8,#hours) do
+                local v=hours[i];local xx=28+(i-1)*122
+                roundfill(xx,470,114,185,30,i==1 and tones[2] or pale)
+                text(v[2]:sub(12,16),xx+4,478,106,38,25,true)
+                icon(iconFor(v[4],v[5]),xx+25,524,64)
+                text(unit(v[3],"°C"),xx+4,596,106,48,32,true)
+            end
+            local rise,set=solarMinutes(os.date("*t"))
+            local function hm(n) return string.format("%02d:%02d",math.floor(n/60)%24,n%60) end
+            text("Nascer ~"..hm(rise).."   ·   Pôr ~"..hm(set),430,665,566,28,19,false,"right")
         else
-            icon("calendar",30,104,52);rect(99,103,2,53);text("Previsão do tempo – 7 dias",119,100,840,60,34,true,"left")
+            icon("calendar",30,106,48)
+            text("Previsão semanal",93,96,880,48,36,true,"left")
+            text("Próximos 7 dias",93,143,880,32,23,false,"left")
+            for i=7,1,-1 do
+                local xx=24+(i-1)*134
+                roundfill(xx,190,172,466,76,tones[i])
+            end
             for i=1,7 do
-                local v=f.daily[i] or {};local xx=18+(i-1)*142;local wd,dt=weekday(v[2]);frame(xx,184,132,474,15)
-                text(wd,xx+4,195,124,45,32,true);text(dt,xx+4,240,124,35,25,false);icon(iconFor(v[5]),xx+22,283,88)
+                local v=f.daily[i] or {};local xx=24+(i-1)*134+(i==1 and 0 or 38)
+                local width=i==1 and 172 or 134
+                local inv=i>=5
+                local wd,dt=weekday(v[2]);local tx=xx+4
+                text(wd,tx,232,width-8,44,31,true,nil,inv)
+                text(dt,tx,275,width-8,36,23,false,nil,inv)
+                icon(iconFor(v[5]),xx+(width-76)/2,329,76,inv)
                 local desc=labelFor(v[5]);local a,b=desc:match("^(Parcialmente) (.+)$");if not a then a,b=desc:match("^(Pancadas) (.+)$") end
-                text(a or desc,xx+5,385,122,34,17,true);if b then text(b,xx+5,414,122,30,17,true) end
-                rect(xx+11,450,110,2);text("Máx: "..unit(v[4],"°C"),xx+4,461,124,45,22,true);text("Mín: "..unit(v[3],"°C"),xx+4,504,124,40,22,true);rect(xx+11,547,110,2);icon("drop",xx+19,577,33);text(unit(v[6],"%"),xx+56,572,70,45,27,true)
+                text(a or desc,tx,416,width-8,31,18,true,nil,inv)
+                if b then text(b,tx,445,width-8,28,18,true,nil,inv) end
+                rect(xx+22,478,width-44,1,inv and tones[2] or tones[5])
+                text(unit(v[4],"°C"),tx,487,width-8,52,36,true,nil,inv)
+                text(unit(v[3],"°C"),tx,539,width-8,40,27,false,nil,inv)
+                icon("drop",xx+15,591,27,inv)
+                text(unit(v[6],"%"),xx+44,585,width-49,40,23,true,nil,inv)
             end
         end
-        if not self.forecast_stamp then text("Aguardando dados meteorológicos",24,675,976,32,19,false)
-        elseif os.time()-self.forecast_stamp>self:_weatherInterval()+WEATHER_RETRY then text("Dados de "..os.date("%d/%m %H:%M",self.forecast_stamp),24,675,976,32,19,false) end
+        if not self.forecast_stamp then text("Aguardando dados meteorológicos",24,689,976,26,18,false)
+        elseif os.time()-self.forecast_stamp>self:_weatherInterval()+WEATHER_RETRY then text("Dados de "..os.date("%d/%m %H:%M",self.forecast_stamp),24,689,976,26,18,false) end
     end
     dots()
 end
@@ -2780,32 +2900,33 @@ function DigitalClock:onPanelTap(_,ges)
         end
         local before = {}
         for k,v in pairs(self.preview) do before[k]=v end
-        local keys={"wifi","night","eco","auto","startup","alerts"}
-        for i,k in ipairs(keys) do
-            if inside(28+((i-1)%3)*328,147+math.floor((i-1)/3)*142,312,128) then
-                if k=="night" then
-                    local next_mode={auto="day",day="night",night="auto"}
-                    self.preview.night_mode=next_mode[self.preview.night_mode] or "auto"
-                    self.preview.night=self.preview.night_mode=="auto"
-                elseif k=="wifi" then
+        local m=SETTINGS_LAYOUT.mode
+        for i,mode in ipairs(m.values) do
+            if inside(m.x+(i-1)*m.step,m.y,m.w,m.h) then
+                self.preview.night_mode=mode
+                self.preview.night=mode=="auto"
+            end
+        end
+        local wifiTap=false
+        for i,k in ipairs(SETTINGS_LAYOUT.toggle.keys) do
+            if inside(settingsToggleRect(i)) then
+                if k=="wifi" then
+                    wifiTap=true
                     local state=self:_wifiState()
                     if state==nil then state=self.preview.wifi end
                     local mgr=self:_networkManager()
-                    if self.preview.wifi and mgr and mgr.pending_connection then
-                        self.preview.wifi=false
-                    else
-                        self.preview.wifi=not state
-                    end
-                else
-                    self.preview[k]=not self.preview[k]
-                end
+                    if self.preview.wifi and mgr and mgr.pending_connection then self.preview.wifi=false
+                    else self.preview.wifi=not state end
+                else self.preview[k]=not self.preview[k] end
             end
         end
-        if inside(49,491,54,43) then self.preview.brightness=math.max(0,self.preview.brightness-10)
-        elseif inside(921,491,54,43) then self.preview.brightness=math.min(100,self.preview.brightness+10)
-        elseif inside(132,491,760,43) then self.preview.brightness=math.floor((x-132)/760*20+0.5)*5
-        elseif inside(48,615,436,49) then local a={[30]=60,[60]=120,[120]=300,[300]=30};self.preview.timeout=a[self.preview.timeout]
-        elseif inside(550,615,436,49) then local a={[15]=30,[30]=60,[60]=15};self.preview.interval=a[self.preview.interval]
+        local function hit(b) return inside(b.x,b.y,b.w,b.h) end
+        local sl=SETTINGS_LAYOUT.slider
+        if hit(SETTINGS_LAYOUT.minus) then self.preview.brightness=math.max(0,self.preview.brightness-10)
+        elseif hit(SETTINGS_LAYOUT.plus) then self.preview.brightness=math.min(100,self.preview.brightness+10)
+        elseif hit(sl) then self.preview.brightness=math.floor((x-sl.x)/sl.w*20+0.5)*5
+        elseif hit(SETTINGS_LAYOUT.timeout) then local a={[30]=60,[60]=120,[120]=300,[300]=30};self.preview.timeout=a[self.preview.timeout]
+        elseif hit(SETTINGS_LAYOUT.interval) then local a={[15]=30,[30]=60,[60]=15};self.preview.interval=a[self.preview.interval]
         elseif inside(440,699,144,59) then self.settings_open=false end
         if self.preview.brightness ~= before.brightness then
             if not self:_applyFrontlight(self.preview.brightness) then
@@ -2814,7 +2935,7 @@ function DigitalClock:onPanelTap(_,ges)
             end
         end
         -- A tap on Wi-Fi may request a reconnect even if the saved preference is already on.
-        if inside(28,147,312,128) then
+        if wifiTap then
             if not self:_applyWifi(self.preview.wifi,true) then
                 self.preview.wifi=before.wifi
                 self:_queueWeather(self:_weatherDelay())
