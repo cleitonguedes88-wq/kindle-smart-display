@@ -2272,27 +2272,40 @@ local function ksdFace(size,bold)
     end
     return Font:getFace("cfont",size),bold or false
 end
--- Compile exactly the same opaque scanlines into vertically merged rectangles.
--- Cache only one screen size and preserve arc order, shades and integer endpoints.
+-- Compose only the visible portions of the seven opaque arcs over the
+-- already white display. Leftmost arc has priority, as in V1.6.0.
+-- Cache one screen size. Merge adjacent rows with identical physical bounds.
 local function compileClockArcs(w,h)
     local sx,sy=w/1024,h/758
-    local runs={}
-    for i=7,1,-1 do
-        local xx=58+(i-1)*100
-        local ww,rr,y0,hh=342,165,100,440
-        local prev
-        for j=0,hh-1 do
+    local runs,previous={},{}
+    local ww,rr,y0,hh=342,165,100,440
+    for j=0,hh-1 do
+        local top,bottom=math.floor((y0+j)*sy),math.floor((y0+j+1)*sy)
+        if bottom>top then
             local dy=j<rr and rr-j-0.5 or j>=hh-rr and j-(hh-rr)+0.5 or 0
             local d=rr-math.sqrt(math.max(0,rr*rr-dy*dy))
-            local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
-            local a,b=math.floor((xx+d)*sx),math.floor((xx+d+(ww-2*d))*sx)
-            local top,bottom=math.floor((y0+j)*sy),math.floor((y0+j+1)*sy)
-            if b>a and bottom>top then
-                if prev and prev.x==a and prev.w==b-a and prev.level==level and prev.y+prev.h==top then
-                    prev.h=bottom-prev.y
+            local covered=0
+            for i=1,7 do
+                local xx=58+(i-1)*100
+                local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
+                local a,b=math.floor((xx+d)*sx),math.floor((xx+d+(ww-2*d))*sx)
+                if b>a then
+                    local left=math.max(a,covered)
+                    covered=math.max(covered,b)
+                    if b>left and level<15 then
+                        local prev=previous[i]
+                        if prev and prev.x==left and prev.w==b-left and prev.level==level and prev.y+prev.h==top then
+                            prev.h=bottom-prev.y
+                        else
+                            prev={x=left,y=top,w=b-left,h=bottom-top,level=level}
+                            runs[#runs+1]=prev
+                            previous[i]=prev
+                        end
+                    else
+                        previous[i]=nil
+                    end
                 else
-                    prev={x=a,y=top,w=b-a,h=bottom-top,level=level}
-                    runs[#runs+1]=prev
+                    previous[i]=nil
                 end
             end
         end
