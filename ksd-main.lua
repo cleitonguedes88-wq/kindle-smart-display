@@ -779,7 +779,7 @@ local function decodeMagicState(data)
     return {model=data:byte(2),on=p==0x23,r=data:byte(7),g=data:byte(8),b=data:byte(9),mode=data:byte(4),hex=table.concat(hex,"-")}
 end
 
--- Read-only cooperative TCP query: no fork, no sleep, no blocking timeout.
+-- Cooperative TCP query or explicitly authorized write: no fork, sleep or blocking timeout.
 -- Each poll performs at most one connect/send/receive attempt. Close on every
 -- outcome. Never resend a completed request, including after a timeout.
 local function beginMagicQuery(ip,limit,packet,authorize)
@@ -937,7 +937,7 @@ function DigitalClock:_loadMagicRegistry()
 end
 function DigitalClock:_invalidateMagicStates()
     for i,l in ipairs(self.lights or {}) do
-        l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil
+        l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil;l.last_error=nil
         l.status=self.magic_registry and self.magic_registry[tostring(i)] and "A consultar" or "Toque para cadastrar"
     end
 end
@@ -955,7 +955,7 @@ end
 function DigitalClock:_applyMagicReading(i,state,err)
     local l=self.lights[i];l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil
     if state and state.model==0x33 then
-        l.on=state.on;l.checked=os.date("%H:%M");l.magic_state=state
+        l.on=state.on;l.checked=os.date("%H:%M");l.magic_state=state;l.last_error=nil
         -- Relative RGB channel amplitude only, not an independent brightness readback.
         if state.on and state.mode==0x61 then l.level=math.floor(math.max(state.r,state.g,state.b)*100/255+0.5) end
         if not state.on then l.level=0 end
@@ -1231,7 +1231,7 @@ function DigitalClock:_locateMagicIP(index)
     local ButtonDialog=require("ui/widget/buttondialog")
     local dialog
     local function close()
-        if self.magic_wizard~=dialog then return false end
+        if self.magic_wizard~=dialog or not self:_magicVisible() then return false end
         self:_closeMagicWizard();self:_resetReturnTimer();return true
     end
     self:_cancelReturnTimer()
@@ -1758,8 +1758,15 @@ function DigitalClock:_showMagicSceneDialog(index)
     local function close() self:_closeMagicWizard();self:_resetReturnTimer() end
     local function show(title,rows)
         self:_closeMagicWizard();self:_cancelReturnTimer()
-        self.magic_wizard=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
-        UIManager:show(self.magic_wizard)
+        local widget
+        for _,row in ipairs(rows) do for _,button in ipairs(row) do
+            local callback=button.callback
+            button.callback=function()
+                if self.magic_wizard==widget and self:_magicVisible() and not self.magic_operation then callback() end
+            end
+        end end
+        widget=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
+        self.magic_wizard=widget;UIManager:show(widget)
     end
     local rows={}
     if saved then rows[#rows+1]={{text="Aplicar cena",callback=function() close();self:_applyMagicScene(index);self:_refreshMagicAfterInteraction() end}} end
