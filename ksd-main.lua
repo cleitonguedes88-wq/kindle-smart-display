@@ -577,6 +577,8 @@ function DigitalClock:showClock()
     self.visual_weather_text=WEATHER_CITY .. " | Consultando previsão..."
     self.visual_layout_key="1:false:"..tostring(self.night_active)
     self.visual_arc_cache=nil
+    self.visual_painter_cache=nil
+    self.visual_partial_ticks=0
     self.visual_header_key,self.visual_weather_key=nil,nil
     local function visualRegion(y,h)
         local top=math.floor(y*self.dimen.h/758)
@@ -2064,6 +2066,24 @@ function DigitalClock:_updateClockDigits(time_string)
 end
 
 -- Track only states for which a physical refresh has been requested.
+-- Bound retained XText resources and release them on suspend or close.
+function DigitalClock:_clearPainterCache()
+    local cache=self.visual_painter_cache
+    self.visual_painter_cache=nil
+    if not cache then return end
+    for _,entry in pairs(cache.texts) do entry.widget:free() end
+end
+-- One maintenance refresh per 30 changed clock ticks at most; navigation,
+-- resume and mode transitions reset this counter. No extra timer is needed.
+function DigitalClock:_clockMaintenance(changed)
+    if changed<=0 then return false end
+    self.visual_partial_ticks=(self.visual_partial_ticks or 0)+1
+    if self.visual_partial_ticks>=30 then
+        self.visual_partial_ticks=0
+        return true
+    end
+    return false
+end
 function DigitalClock:_clockStatusKeys(now)
     local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
     local charge=ok and tonumber(capacity) and capacity.."%" or "—"
@@ -2095,7 +2115,12 @@ function DigitalClock:setupAutoRefreshTime()
         logger.dbg("updating flip clock...", os.time())
         local time_string = os.date("%H%M")
         local changed,region=self:_updateClockDigits(time_string)
-        local alert_key = table.concat((function() local t={} for _,a in ipairs(self:_activeAlerts()) do t[#t+1]=a[3]..a[2] end return t end)(),"|")
+        local alert_key = table.concat((function()
+            local t={}
+            for _,a in ipairs(self:_activeAlerts()) do t[#t+1]=table.concat(a,"\t") end
+            if #t>0 then t[#t+1]=tostring(self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false) end
+            return t
+        end)(),"|")
         local alert_changed = self.alert_key ~= alert_key
         self.alert_key=alert_key
         if self:_updateNightTheme() then
@@ -2103,7 +2128,8 @@ function DigitalClock:setupAutoRefreshTime()
         elseif alert_changed then
             self:_panelRedraw()
         elseif self.page==1 and not self.settings_open then
-            if changed>0 then UIManager:setDirty(self,"ui",region) end
+            if self:_clockMaintenance(changed) then self:_panelRedraw(true)
+            elseif changed>0 then UIManager:setDirty(self,"ui",region) end
             self:_refreshClockStatus(os.time())
         else
             self:_panelRedraw()
@@ -2164,6 +2190,8 @@ function DigitalClock:setupAutoRefreshTime()
         self.panel_open = false
         self.covers_fullscreen=false
         self.visual_arc_cache=nil
+        self:_clearPainterCache()
+        self.visual_partial_ticks=0
         self.visual_layout_key=nil
         self.visual_header_key,self.visual_weather_key=nil,nil
         self:_cancelMagicRefresh()
@@ -2178,6 +2206,8 @@ function DigitalClock:setupAutoRefreshTime()
     end
     self.onSuspend = function()
         self.return_suspended = true
+        self:_clearPainterCache()
+        self.visual_arc_cache=nil
         self:_cancelMagicRefresh();self:_invalidateMagicStates()
         self:_cancelMagicScan()
         self:_cancelReturnTimer()
@@ -2336,7 +2366,27 @@ local function compileClockArcs(w,h,include_white)
     end
     return runs
 end
-local function panelPainter(bb,ox,oy,w,h)
+-- Cache only small text layouts; bound retained objects regardless of uptime.
+local PAINTER_TEXT_LIMIT=32
+local function cachedPanelText(cache,key,build)
+    cache.tick=cache.tick+1
+    local entry=cache.texts[key]
+    if entry then entry.used=cache.tick;return entry.widget,entry.measure,true end
+    local widget,measure=build()
+    if cache.count>=PAINTER_TEXT_LIMIT then
+        local oldest,age
+        for k,v in pairs(cache.texts) do
+            if not age or v.used<age then oldest,age=k,v.used end
+        end
+        cache.texts[oldest].widget:free()
+        cache.texts[oldest]=nil
+        cache.count=cache.count-1
+    end
+    cache.texts[key]={widget=widget,measure=measure,used=cache.tick}
+    cache.count=cache.count+1
+    return widget,measure,false
+end
+local function panelPainter(bb,ox,oy,w,h,cache)
     local sx,sy=w/1024,h/758
     local black,white=Blitbuffer.COLOR_BLACK,Blitbuffer.COLOR_WHITE
     local function rect(x,y,rw,rh,c)
@@ -2344,9 +2394,8 @@ local function panelPainter(bb,ox,oy,w,h)
         local x1,y1=math.floor((x+rw)*sx),math.floor((y+rh)*sy)
         if x1>x0 and y1>y0 then bb:paintRect(ox+x0,oy+y0,x1-x0,y1-y0,c or black) end
     end
-    -- Reuse identical corner geometry only within this paint pass.
-    -- No retained widgets or framebuffer allocations.
-    local corners={}
+    -- Radii are bounded by the fixed layouts, and keyed only by integer radius.
+    local corners=cache.corners
     local function roundfill(x,y,rw,rh,r,c)
         r=math.floor(math.min(r,rw/2,rh/2))
         if r<1 then rect(x,y,rw,rh,c);return end
@@ -2370,21 +2419,31 @@ local function panelPainter(bb,ox,oy,w,h)
         if not filled then roundfill(x+2,y+2,rw-4,rh-4,math.max(0,r-2),white) end
     end
     local function text(v,x,y,rw,rh,sz,bold,align,invert)
-        local widget,measure
+        local value=tostring(v or "—")
         sz=math.max(9,math.floor(sz*math.min(sx,sy)))
-        repeat
-            if widget then widget:free() end
-            local face,weight=ksdFace(sz,bold)
-            widget=TextWidget:new{text=tostring(v or "—"),face=face,bold=weight,padding=0,fgcolor=invert and white or black}
-            measure=widget:getSize()
-            if (measure.w<=rw*sx and measure.h<=rh*sy) or sz<=9 then break end
-            sz=math.max(9,sz-math.max(1,math.floor(sz*0.045)))
-        until false
+        local function build()
+            local widget,measure
+            repeat
+                if widget then widget:free() end
+                local face,weight=ksdFace(sz,bold)
+                widget=TextWidget:new{text=value,face=face,bold=weight,padding=0,fgcolor=invert and white or black}
+                measure=widget:getSize()
+                if (measure.w<=rw*sx and measure.h<=rh*sy) or sz<=9 then break end
+                sz=math.max(9,sz-math.max(1,math.floor(sz*0.045)))
+            until false
+            return widget,measure
+        end
+        local retain=#value<=128
+        local widget,measure
+        if retain then
+            local key=table.concat({rw,rh,sz,bold and 1 or 0,invert and 1 or 0,value},"\0")
+            widget,measure=cachedPanelText(cache,key,build)
+        else widget,measure=build() end
         local offset=align=="left" and 0 or align=="right" and (rw*sx-measure.w) or (rw*sx-measure.w)/2
         if measure.w<=rw*sx and measure.h<=rh*sy then
             widget:paintTo(bb,ox+math.floor(x*sx+offset),oy+math.floor(y*sy+(rh*sy-measure.h)/2))
         end
-        widget:free()
+        if not retain then widget:free() end
     end
     local function icon(name,x,y,size,invert)
         local rows=ICONS[name] or ICONS.unknown
@@ -2460,7 +2519,13 @@ local MAGIC_LAYOUT={
 function DigitalClock:_paintDisplay(bb,x,y)
     if not self.panel_open or not self[1] then return end
     self.dimen.x,self.dimen.y=x,y
-    local rect,frame,text,icon,dot,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h)
+    local cache=self.visual_painter_cache
+    if not cache or cache.w~=self.dimen.w or cache.h~=self.dimen.h then
+        self:_clearPainterCache()
+        cache={w=self.dimen.w,h=self.dimen.h,texts={},corners={},count=0,tick=0}
+        self.visual_painter_cache=cache
+    end
+    local rect,frame,text,icon,dot,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h,cache)
     local white,black=Blitbuffer.COLOR_WHITE,Blitbuffer.COLOR_BLACK
     local pale,edge=panelGray(14),panelGray(11)
     local function line(x,y,w) rect(x,y,w,1,edge) end
@@ -2719,6 +2784,7 @@ function DigitalClock:_panelRedraw(force_full)
     local key=tostring(self.page)..":"..tostring(self.settings_open)..":"..tostring(self.night_active)
     local full=force_full or self.visual_layout_key~=key
     self.visual_layout_key=key
+    if full then self.visual_partial_ticks=0 end
     UIManager:setDirty(self,full and "full" or "ui",self.dimen)
 end
 function DigitalClock:onPanelSwipe(_,ges)
