@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.6.0 (base V1.5.0).
+-- Kindle Smart Display — V1.7.0 (base V1.6.0; performance candidate).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -6,7 +6,6 @@
 
 local _ = require("gettext")
 local Blitbuffer = require("ffi/blitbuffer")
-local CenterContainer = require("ui/widget/container/centercontainer")
 local Device = require("device")
 local DataStorage = require("datastorage")
 local LuaSettings = require("luasettings")
@@ -15,15 +14,11 @@ local Font = require("ui/font")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
-local HorizontalGroup = require("ui/widget/horizontalgroup")
-local HorizontalSpan = require("ui/widget/horizontalspan")
 local Input = Device.input
 local InputContainer = require("ui/widget/container/inputcontainer")
 local InfoMessage = require("ui/widget/infomessage")
-local LineWidget = require("ui/widget/linewidget")
 local logger = require("logger")
 local Notification = require("ui/widget/notification")
-local OverlapGroup = require("ui/widget/overlapgroup")
 local PluginShare = require("pluginshare")
 local Screen = Device.screen
 local ffiUtil = require("ffi/util")
@@ -31,8 +26,6 @@ local T = ffiUtil.template
 local TextWidget = require("ui/widget/textwidget")
 local Widget = require("ui/widget/widget")
 local UIManager = require("ui/uimanager")
-local VerticalGroup = require("ui/widget/verticalgroup")
-local VerticalSpan = require("ui/widget/verticalspan")
 
 local BATTERY_CHECK_INTERVAL = 2 * 3600 -- 2 hours
 
@@ -134,48 +127,6 @@ local function holidayName(now)
     local n = h+l-7*m+114
     local friday = os.date("*t", os.time{year=y, month=f(n/31), day=n%31+1-2, hour=12})
     if now.month == friday.month and now.day == friday.day then return "Paixão de Cristo" end
-end
-
--- Paint both bands with the same fixed icon and separator columns.
--- Center each text line inside the shared text column, independently of its length.
-local InfoBand = Widget:extend{}
-function InfoBand:setText(text)
-    local first, second = text:match("^([^\n]*)\n(.*)$")
-    self.text_widget:setText(first or text)
-    self.has_second = second ~= nil and second ~= ""
-    self.second_widget:setText(self.has_second and second or " ")
-end
-
-function InfoBand:paintTo(bb, x, y)
-    local ts = self.text_widget:getSize()
-    local bs = self.has_second and self.second_widget:getSize() or {w=0,h=0}
-    local line_gap = self.has_second and self.line_gap or 0
-    local text_width = self.text_column_width
-    local text_height = ts.h + line_gap + bs.h
-    local sz, gap = self.icon_size, self.gap
-    local stroke = math.max(1, math.floor(sz/20))
-    local total = sz + gap*2 + stroke + text_width
-    local left = x + math.floor((self.dimen.w-total)/2)
-    local top = y + math.floor((self.dimen.h-sz)/2)
-    bb:paintRect(x, y, self.dimen.w, self.dimen.h, Blitbuffer.COLOR_WHITE)
-    local rows = ICONS[self.icon] or ICONS.unknown
-    for i=1,#rows,3 do
-        local x0 = math.floor(rows[i]*sz/32)
-        local x1 = math.floor((rows[i]+rows[i+2])*sz/32)
-        local y0 = math.floor(rows[i+1]*sz/32)
-        local y1 = math.floor((rows[i+1]+1)*sz/32)
-        if x1>x0 and y1>y0 then
-            bb:paintRect(left+x0,top+y0,x1-x0,y1-y0,Blitbuffer.COLOR_BLACK)
-        end
-    end
-    local separator_height = math.max(sz, text_height)
-    bb:paintRect(left+sz+gap,y+math.floor((self.dimen.h-separator_height)/2),stroke,separator_height,Blitbuffer.COLOR_BLACK)
-    local text_left = left+sz+gap*2+stroke
-    local text_top = y+math.floor((self.dimen.h-text_height)/2)
-    self.text_widget:paintTo(bb,text_left+math.floor((text_width-ts.w)/2),text_top)
-    if self.has_second then
-        self.second_widget:paintTo(bb,text_left+math.floor((text_width-bs.w)/2),text_top+ts.h+line_gap)
-    end
 end
 
 -- Executed only in a child process, not in the clock's UI loop.
@@ -431,56 +382,6 @@ function DigitalClock:addToMainMenu(menu_items)
     }
 end
 
--- Build one white flip-clock card with a black frame and a split line.
-local function makeFlipCard(digit, card_width, card_height, font_size)
-    local digit_widget = TextWidget:new{
-        text = digit,
-        face = Font:getFace("cfont", font_size),
-        bold = true,
-        fgcolor = Blitbuffer.COLOR_BLACK,
-        padding = 0,
-    }
-
-    -- FrameContainer adds bordersize on both sides when computing its
-    -- layout size. Leave exactly that much room so the measured card size
-    -- matches the visible card size in HorizontalGroup.
-    local border_size = math.max(3, math.floor(card_width * 0.018))
-    local inner_width = card_width - (2 * border_size)
-    local inner_height = card_height - (2 * border_size)
-    local seam_height = 2
-
-    local card_contents = OverlapGroup:new{
-        dimen = Geom:new{ w = inner_width, h = inner_height },
-        CenterContainer:new{
-            dimen = Geom:new{ w = inner_width, h = inner_height },
-            digit_widget,
-        },
-        LineWidget:new{
-            dimen = Geom:new{ w = inner_width, h = seam_height },
-            background = Blitbuffer.COLOR_BLACK,
-            overlap_offset = { 0, math.floor((inner_height - seam_height) / 2) },
-        },
-    }
-
-    local card = FrameContainer:new{
-        width = card_width,
-        height = card_height,
-        margin = 0,
-        bordersize = border_size,
-        radius = math.floor(card_width * 0.15),
-        padding = 0,
-        color = Blitbuffer.COLOR_BLACK,
-        background = Blitbuffer.COLOR_WHITE,
-        card_contents,
-    }
-
-    return card, digit_widget
-end
-
--- Persistent preferences are stored separately from the plugin source.
--- Approximate sunrise/sunset (NOAA fractional-year equations, zenith 90.833).
--- São Paulo civil time is UTC-3; use the displayed local calendar and clock.
--- No network request or system-wide theme change is needed.
 local function solarMinutes(now)
     local year = now.year
     local days = (year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)) and 366 or 365
@@ -641,7 +542,6 @@ function DigitalClock:showClock()
     -- Refresh dimensions every time the clock opens. The orientation may
     -- have changed after the plugin module was first loaded.
     self.dimen = Screen:getSize()
-    local screen_width = self.dimen.w
     if self.panel_open then return end
     if self.dimen.w <= self.dimen.h then
         UIManager:show(InfoMessage:new{text="Selecione a orientação horizontal do KOReader antes de abrir o painel."})
@@ -659,8 +559,6 @@ function DigitalClock:showClock()
     self:_loadMagicScenes()
     self:_updateNightTheme()
     self.forecast, self.forecast_stamp = nil, nil
-    -- Reserve a narrow footer for the four page dots; preserve the clock card dimensions.
-    local screen_height = self.dimen.h - math.floor(self.dimen.h*0.055)
     if Device:isTouchDevice() then
         self.ges_events.TapClose = nil
         for name, gesture in pairs({PanelTap="tap", PanelSwipe="swipe", PanelHold="hold"}) do
@@ -668,153 +566,22 @@ function DigitalClock:showClock()
         end
     end
 
-    -- Card dimensions scale with the active screen orientation. The four
-    -- cards plus the colon are kept within the width of the Paperwhite 2.
-    local card_width = math.floor(math.min(screen_width * 0.215, 250))
-    local card_height = math.floor(math.min(card_width * 1.28, screen_height * 0.48))
-    local font_size = math.max(42, math.floor(card_height * 0.76))
-    local gap = math.max(8, math.floor(screen_width * 0.014))
-
-    local time_string = os.date("%H%M") -- always 24-hour format
-    self.time_digit_widgets = {}
-    self.last_digit_time = time_string -- widgets have just been created from this value
-    self.time_row = HorizontalGroup:new{ allow_mirroring = false }
-
-    local function addDigit(index)
-        local card, digit_widget = makeFlipCard(
-            time_string:sub(index, index), card_width, card_height, font_size)
-        table.insert(self.time_row, card)
-        table.insert(self.time_digit_widgets, digit_widget)
-    end
-
-    addDigit(1)
-    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
-    addDigit(2)
-    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
-
-    self.colon_widget = TextWidget:new{
-        text = ":",
-        face = Font:getFace("cfont", math.floor(font_size * 0.68)),
-        bold = true,
-        fgcolor = Blitbuffer.COLOR_BLACK,
-        padding = 0,
-    }
-    table.insert(self.time_row, CenterContainer:new{
-        dimen = Geom:new{ w = math.max(20, math.floor(gap * 1.8)), h = card_height },
-        self.colon_widget,
-    })
-    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
-    addDigit(3)
-    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
-    addDigit(4)
-
-    -- Shared larger font and two tightly spaced lines, as in the approved mockup.
-    -- Measure representative longest labels first so both bands use the same
-    -- font size without clipping on the current screen or DPI setting.
-    local info_font_size = math.max(18, math.floor(screen_width * 0.038))
-    local icon_size = math.max(32, math.floor(screen_height * 0.115))
-    local icon_gap = math.max(8, math.floor(icon_size * 0.20))
-    local text_max = math.floor(screen_width * 0.96) - icon_size - 2*icon_gap - math.max(1, math.floor(icon_size/20))
-    text_max = math.max(1, text_max)
-    local samples = {
-        WEATHER_CITY .. " -99°C | Parcialmente nublado",
-        WEATHER_CITY .. " -99°C | Pancadas de chuva",
-        WEATHER_CITY .. " -99°C | Condição indefinida",
-        "segunda-feira, 30 de setembro de 2026",
-        "quarta-feira, 30 de novembro de 2026",
-        "Mín. -99°C Máx. 99°C (ant.)",
-        "Feriado: Confraternização Universal",
-        "Feriado: Proclamação da República",
-    }
-    local info_face, sample_height
-    local line_gap = math.max(1, math.floor(screen_height * 0.002))
-    local weather_gap = math.max(12, math.floor(screen_height * 0.035))
-    local date_gap = weather_gap
-    local band_limit = math.floor((screen_height - self.time_row:getSize().h - weather_gap - date_gap) / 2)
-    while true do
-        info_face = Font:getFace("cfont", info_font_size)
-        local widest, tallest = 0, 0
-        for _, sample in ipairs(samples) do
-            local probe = TextWidget:new{ text=sample, face=info_face, bold=true, padding=0 }
-            local size = probe:getSize()
-            widest, tallest = math.max(widest, size.w), math.max(tallest, size.h)
-        end
-        sample_height = tallest
-        if (widest <= text_max and 2*tallest+line_gap <= band_limit) or info_font_size <= 12 then break end
-        info_font_size = info_font_size - 1
-    end
-    local function makeInfoText(text)
-        return TextWidget:new{
-            text = text, face = info_face, bold = true,
-            max_width = text_max, fgcolor = Blitbuffer.COLOR_BLACK, padding = 0,
-        }
-    end
-    local date_text, date_icon = self:_getDateString()
-    local band_height = math.max(icon_size, 2*sample_height+line_gap)
-    -- Increase only the symmetric vertical spacing, after measuring the
-    -- original fonts and bands so their sizes remain unchanged.
-    -- Cap the new spacing to the available screen height.
-    local available_gap = math.floor((screen_height - self.time_row:getSize().h - 2*band_height) / 2)
-    local desired_gap = math.max(weather_gap, math.floor(screen_height * 0.08))
-    weather_gap = math.max(0, math.min(desired_gap, available_gap - 8))
-    date_gap = weather_gap
-    local function makeBand(text, icon)
-        local band = InfoBand:new{
-            dimen = Geom:new{w=screen_width, h=band_height},
-            text_widget=makeInfoText(" "), second_widget=makeInfoText(" "),
-            icon=icon, icon_size=icon_size, gap=icon_gap, line_gap=line_gap,
-            text_column_width=text_max,
-        }
-        band:setText(text)
-        return band
-    end
-    self.visual_weather_text = WEATHER_CITY .. " | Consultando previsão..."
-    self.weather_band = makeBand(self.visual_weather_text, "unknown")
-    self.date_band = makeBand(date_text, date_icon)
-    local weather_band, date_band = self.weather_band, self.date_band
-    local weather_height, date_height = band_height, band_height
-    self.vertical_container = VerticalGroup:new{
-        align = "center",
-        allow_mirroring = false,
-        weather_band,
-        VerticalSpan:new{ width = weather_gap },
-        self.time_row,
-        VerticalSpan:new{ width = date_gap },
-        date_band,
-    }
-
-    local group_height = self.vertical_container:getSize().h
-    local row_height = self.time_row:getSize().h
-    local group_top = math.floor((screen_height - group_height) / 2)
-    local time_top = group_top + weather_height + weather_gap
-    self.weather_dimen = Geom:new{
-        x = 0, y = group_top, w = screen_width, h = weather_height,
-    }
-    self.time_dimen = Geom:new{
-        x = 0, y = time_top, w = screen_width, h = row_height,
-    }
-    self.date_dimen = Geom:new{
-        x = 0, y = time_top + row_height + date_gap,
-        w = screen_width, h = date_height,
-    }
-    self.centered_container = CenterContainer:new{
-        dimen = Geom:new{w=screen_width,h=screen_height},
-        self.vertical_container,
-    }
+    -- One lightweight child preserves the InputContainer size/ownership contract.
+    -- The custom painter is the only visual renderer; no duplicate clock widget tree.
     self[1] = FrameContainer:new{
-        background = Blitbuffer.COLOR_WHITE,
-        bordersize = 0,
-        padding = 0,
-        self.centered_container,
+        background=Blitbuffer.COLOR_WHITE,bordersize=0,padding=0,
+        Widget:new{dimen=Geom:new{w=self.dimen.w,h=self.dimen.h}},
     }
-
-    -- Dirty rectangles follow the new painted reference grid, not the legacy widget bands.
+    self.covers_fullscreen=true
+    self.last_digit_time=os.date("%H%M")
+    self.visual_weather_text=WEATHER_CITY .. " | Consultando previsão..."
+    self.visual_layout_key="1:false:"..tostring(self.night_active)
+    self.visual_arc_cache=nil
     local function visualRegion(y,h)
         local top=math.floor(y*self.dimen.h/758)
         return Geom:new{x=0,y=top,w=self.dimen.w,h=math.ceil((y+h)*self.dimen.h/758)-top}
     end
     self.weather_dimen=visualRegion(568,144)
-    self.time_dimen=visualRegion(205,344)
     self.date_dimen=visualRegion(568,144)
     self.powerd = Device:getPowerDevice()
     self:_applyFrontlight(self.preview.brightness)
@@ -828,16 +595,11 @@ function DigitalClock:showClock()
 end
 
 function DigitalClock:_setWeatherText(text, code)
-    if self.weather_band then
-        self.weather_band.icon = weatherIcon(code)
-        -- Keep the city, current temperature and condition on the first line;
-        -- show the minimum and maximum immediately below it, with no blank line.
-        local first, second = text:match("^(.-) | Mín (.*)$")
-        if first then text = first .. "\nMín. " .. second:gsub("Máx ", "Máx. ") end
-        self.visual_weather_text=text
-        self.weather_band:setText(text)
-        UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.weather_dimen or self.dimen)
-    end
+    if not self.panel_open then return end
+    local first, second = text:match("^(.-) | Mín (.*)$")
+    if first then text = first .. "\nMín. " .. second:gsub("Máx ", "Máx. ") end
+    self.visual_weather_text=text
+    UIManager:setDirty(self,"ui",(self.page==1 and not self.settings_open) and self.weather_dimen or self.dimen)
 end
 
 function DigitalClock:_cancelWeather()
@@ -2279,20 +2041,25 @@ function DigitalClock:_resetReturnTimer()
     UIManager:scheduleIn(delay, callback)
 end
 
--- Avoid rebuilding unchanged digit text; keep the existing dirty regions and
--- scheduled refreshes for headers, alerts, and the E Ink composition.
+-- Exact union of changed digit cards, using the approved 1024x758 grid.
+local CLOCK_CARD_X={56,270,546,760}
 function DigitalClock:_updateClockDigits(time_string)
-    local previous = self.last_digit_time
-    local count = 0
-    for index = 1, 4 do
-        local digit = time_string:sub(index, index)
-        if not previous or previous:sub(index, index) ~= digit then
-            self.time_digit_widgets[index]:setText(digit)
-            count = count + 1
+    local previous=self.last_digit_time
+    self.last_digit_time=time_string
+    local left,right,count
+    count=0
+    for i,x in ipairs(CLOCK_CARD_X) do
+        if not previous or previous:sub(i,i)~=time_string:sub(i,i) then
+            left=left or x
+            right=x+207
+            count=count+1
         end
     end
-    self.last_digit_time = time_string
-    return count
+    if count==0 then return 0,nil end
+    local sx,sy=self.dimen.w/1024,self.dimen.h/758
+    local x0,x1=math.floor(left*sx),math.ceil(right*sx)
+    local y0,y1=math.floor(226*sy),math.ceil(532*sy)
+    return count,Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0}
 end
 
 function DigitalClock:setupAutoRefreshTime()
@@ -2302,25 +2069,27 @@ function DigitalClock:setupAutoRefreshTime()
     self.autoRefreshTime = function()
         logger.dbg("updating flip clock...", os.time())
         local time_string = os.date("%H%M")
-        self:_updateClockDigits(time_string)
+        local changed,region=self:_updateClockDigits(time_string)
         local alert_key = table.concat((function() local t={} for _,a in ipairs(self:_activeAlerts()) do t[#t+1]=a[3]..a[2] end return t end)(),"|")
         local alert_changed = self.alert_key ~= alert_key
         self.alert_key=alert_key
         if self:_updateNightTheme() then
-            UIManager:setDirty(self, "full", self.dimen)
+            self:_panelRedraw(true)
         elseif alert_changed then
             self:_panelRedraw()
+        elseif self.page==1 and not self.settings_open then
+            if changed>0 then UIManager:setDirty(self,"ui",region) end
+            -- Keep the displayed connectivity and stale-weather notice current.
+            UIManager:setDirty(self,"ui",Geom:new{x=0,y=0,w=self.dimen.w,h=math.ceil(60*self.dimen.h/758)})
+            UIManager:setDirty(self,"ui",self.weather_dimen)
         else
-            UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.time_dimen or self.dimen)
+            self:_panelRedraw()
         end
         UIManager:scheduleIn(61 - tonumber(os.date("%S")), self.autoRefreshTime)
     end
 
     self.autoRefreshDate = function()
         logger.dbg("updating date...")
-        local text, icon = self:_getDateString()
-        self.date_band.icon = icon
-        self.date_band:setText(text)
         UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.date_dimen or self.dimen)
         UIManager:scheduleIn(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
     end
@@ -2370,6 +2139,9 @@ function DigitalClock:setupAutoRefreshTime()
     -- Unschedule refresh functions when the clock closes or the device sleeps.
     self.onCloseWidget = function()
         self.panel_open = false
+        self.covers_fullscreen=false
+        self.visual_arc_cache=nil
+        self.visual_layout_key=nil
         self:_cancelMagicRefresh()
         self:_cancelMagicScan()
         self:_cancelReturnTimer()
@@ -2402,6 +2174,7 @@ function DigitalClock:setupAutoRefreshTime()
         self.autoRefreshDate()
         self.autoCheckBatteryLevel()
         self:_startMagicRefresh()
+        self:_panelRedraw(true)
     end
 
     -- Preserve the original minute, midnight and battery-check schedules.
@@ -2423,7 +2196,7 @@ function DigitalClock:onShowDigitalClock()
     DigitalClock:showClock()
 end
 
--- Integrated screen preview. The original clock remains its own widget tree.
+-- Integrated screen forecast model.
 function DigitalClock:_parseForecast(payload, stamp)
     -- Validate the complete serialized forecast before replacing the last good one.
     if type(payload)~="string" or #payload>65536 then return false end
@@ -2498,6 +2271,33 @@ local function ksdFace(size,bold)
         if ok and face then return face,false end
     end
     return Font:getFace("cfont",size),bold or false
+end
+-- Compile exactly the same opaque scanlines into vertically merged rectangles.
+-- Cache only one screen size and preserve arc order, shades and integer endpoints.
+local function compileClockArcs(w,h)
+    local sx,sy=w/1024,h/758
+    local runs={}
+    for i=7,1,-1 do
+        local xx=58+(i-1)*100
+        local ww,rr,y0,hh=342,165,100,440
+        local prev
+        for j=0,hh-1 do
+            local dy=j<rr and rr-j-0.5 or j>=hh-rr and j-(hh-rr)+0.5 or 0
+            local d=rr-math.sqrt(math.max(0,rr*rr-dy*dy))
+            local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
+            local a,b=math.floor((xx+d)*sx),math.floor((xx+d+(ww-2*d))*sx)
+            local top,bottom=math.floor((y0+j)*sy),math.floor((y0+j+1)*sy)
+            if b>a and bottom>top then
+                if prev and prev.x==a and prev.w==b-a and prev.level==level and prev.y+prev.h==top then
+                    prev.h=bottom-prev.y
+                else
+                    prev={x=a,y=top,w=b-a,h=bottom-top,level=level}
+                    runs[#runs+1]=prev
+                end
+            end
+        end
+    end
+    return runs
 end
 local function panelPainter(bb,ox,oy,w,h)
     local sx,sy=w/1024,h/758
@@ -2716,7 +2516,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.6.0",870,710,121,36,19,false,"right")
+        text("V1.7.0",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -2728,21 +2528,18 @@ function DigitalClock:_paintDisplay(bb,x,y)
         if percent then rect(878,28,27*math.max(0,math.min(100,percent))/100,12) end
         text(charge,920,12,71,43,24,false,"right")
         if self:_wifiConnected()~=true then rect(814,34,37,2) end
-        -- Wallpaper-inspired upper arcs, fading to the white background using
-        -- discrete gray levels. No alpha buffers or images are allocated.
-        local palette={};for k=11,15 do palette[k]=panelGray(k) end
-        for i=7,1,-1 do
-            local xx=58+(i-1)*100
-            local ww=342;local rr=165;local y0=100;local hh=440
-            for j=0,hh-1 do
-                local dy=j<rr and rr-j-0.5 or j>=hh-rr and j-(hh-rr)+0.5 or 0
-                local d=rr-math.sqrt(math.max(0,rr*rr-dy*dy))
-                local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
-                rect(xx+d,y0+j,ww-2*d,1,palette[level] or white)
-            end
+        -- Cache merged scanlines rather than recomputing 3080 rows on each repaint.
+        local cache=self.visual_arc_cache
+        if not cache or cache.w~=self.dimen.w or cache.h~=self.dimen.h then
+            cache={w=self.dimen.w,h=self.dimen.h,runs=compileClockArcs(self.dimen.w,self.dimen.h),palette={}}
+            for k=11,15 do cache.palette[k]=panelGray(k) end
+            self.visual_arc_cache=cache
+        end
+        for _,run in ipairs(cache.runs) do
+            bb:paintRect(x+run.x,y+run.y,run.w,run.h,cache.palette[run.level] or white)
         end
         local hm=os.date("%H%M")
-        for i,xx in ipairs({56,270,546,760}) do
+        for i,xx in ipairs(CLOCK_CARD_X) do
             outline(xx,226,207,306,42,3,black)
             text(hm:sub(i,i),xx+5,228,197,300,252,true)
         end
@@ -2879,8 +2676,12 @@ function DigitalClock:paintTo(bb,x,y)
     end
 end
 
-function DigitalClock:_panelRedraw()
-    UIManager:setDirty(self,"ui",self.dimen)
+function DigitalClock:_panelRedraw(force_full)
+    if not self.panel_open then return end
+    local key=tostring(self.page)..":"..tostring(self.settings_open)..":"..tostring(self.night_active)
+    local full=force_full or self.visual_layout_key~=key
+    self.visual_layout_key=key
+    UIManager:setDirty(self,full and "full" or "ui",self.dimen)
 end
 function DigitalClock:onPanelSwipe(_,ges)
     if not self.panel_open then return end
@@ -3044,11 +2845,7 @@ function DigitalClock:onPanelTap(_,ges)
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then self:_startMagicRefresh() end
     self:_resetReturnTimer()
-    if self:_updateNightTheme() then
-        UIManager:setDirty(self,"full",self.dimen)
-    else
-        self:_panelRedraw()
-    end
+    self:_panelRedraw(self:_updateNightTheme())
     return true
 end
 
