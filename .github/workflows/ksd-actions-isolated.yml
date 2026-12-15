@@ -15,7 +15,7 @@ jobs:
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git hash-object ksd-main.lua)" = "b3fcafa86b902a01400d6555fcbcf1848eefd968"
+          test "$(git hash-object ksd-main.lua)" = "c9cb214a16413a77a31c2004542d40b582ead623"
       - name: Install LuaJIT and LuaSocket
         run: |
           sudo apt-get update
@@ -378,3 +378,72 @@ jobs:
           ''')
           PY
           luajit /tmp/ksd-actions-test.lua
+
+      - name: Test desk display lifecycle and charging behavior
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("ksd-main.lua").read_text()
+          def between(a,b):
+              i=s.index(a)
+              return s[i:s.index(b,i+len(a))]
+          assert "local Notification" not in s
+          assert 'preventScreenSaver 1' in s and 'preventScreenSaver 0' in s
+          preamble=r'''
+          local DigitalClock={}
+          local queue,shown,closed,redraws= {},0,0,0
+          local UIManager={}
+          function UIManager:scheduleIn(delay,cb) assert(delay>0 and not queue[cb]);queue[cb]=delay end
+          function UIManager:unschedule(cb) queue[cb]=nil end
+          function UIManager:show() shown=shown+1 end
+          function UIManager:close(w) w.onCloseWidget() end
+          local logger={dbg=function()end}
+          local BATTERY_CHECK_INTERVAL=7200
+          local Device={hasBattery=function()return true end,hasAuxBattery=function()return false end}
+          local InfoMessage={new=function(_,o)o.onTapClose=function()closed=closed+1 end;return o end}
+          local T=function(s)return s end
+          local function count()local n=0;for _ in pairs(queue) do n=n+1 end;return n end
+          for _,name in ipairs({"_setupWeather","_setupAlerts","_cancelMagicRefresh","_cancelMagicScan","_cancelReturnTimer","_cancelWeather","_cancelAlerts","_clearPainterCache","_resetReturnTimer","_queueWeather","_queueAlerts","_startMagicRefresh","_invalidateMagicStates","_refreshClockStatus"}) do
+              DigitalClock[name]=function()end
+          end
+          function DigitalClock:_startAutoSuspend()self.released=(self.released or 0)+1 end
+          function DigitalClock:_weatherDelay()return 1 end
+          function DigitalClock:_getNextDateRefreshInSeconds()return 100 end
+          function DigitalClock:_activeAlerts()return {}end
+          function DigitalClock:_updateClockDigits()return 0,nil end
+          function DigitalClock:_updateNightTheme()return false end
+          function DigitalClock:_clockMaintenance()return false end
+          function DigitalClock:_panelRedraw()redraws=redraws+1 end
+          function UIManager:setDirty()redraws=redraws+1 end
+          '''
+          checks=r'''
+          local capacity,charging=100,true
+          local o=setmetatable({panel_open=true,return_suspended=false,page=1,preview={wifi=true},powerd={getCapacity=function()return capacity end,isCharging=function()return charging end}}, {__index=DigitalClock})
+          o:setupAutoRefreshTime()
+          assert(count()==3)
+          local staleTime,staleDate,staleBattery,staleClose=o.autoRefreshTime,o.autoRefreshDate,o.autoCheckBatteryLevel,o.onCloseWidget
+          for i=1,24 do o.autoCheckBatteryLevel();o.autoRefreshTime();assert(count()==3)end
+          assert(shown==0 and closed==0)
+          o.onResume();o.onResume();assert(count()==3)
+          o.onSuspend();o.onSuspend();assert(count()==0)
+          staleTime();staleDate();staleBattery();assert(count()==0)
+          o.onResume();o.onResume();assert(count()==3 and shown==0)
+          print("PASS 24 charging cycles, duplicate resume and suspend, bounded timers")
+          capacity=15;charging=false
+          o.autoCheckBatteryLevel();o.autoCheckBatteryLevel()
+          assert(shown==1 and count()==3)
+          charging=true;o.autoCheckBatteryLevel();assert(closed==1)
+          charging=false;o.autoCheckBatteryLevel();assert(shown==2)
+          o:onTapClose();assert(count()==0 and not o.panel_open and o.released==1 and closed==2)
+          staleTime();staleDate();staleBattery();staleClose();assert(count()==0 and o.released==1)
+          print("PASS one low-battery warning per episode, close clears warning and timers")
+          o.panel_open=true;o.return_suspended=false;charging=true
+          o:setupAutoRefreshTime();assert(count()==3)
+          staleTime();staleDate();staleBattery();staleClose()
+          assert(count()==3 and o.panel_open and o.released==1)
+          o:onTapClose();assert(count()==0 and o.released==2)
+          print("PASS callbacks from closed session cannot affect reopened display")
+          '''
+          Path("/tmp/ksd-lifecycle-test.lua").write_text(preamble+between("function DigitalClock:setupAutoRefreshTime()", "DigitalClock.onAnyKeyPressed")+checks)
+          PY
+          luajit /tmp/ksd-lifecycle-test.lua
