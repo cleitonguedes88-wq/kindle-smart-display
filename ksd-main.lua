@@ -808,7 +808,7 @@ end
 -- Read-only cooperative TCP query: no fork, no sleep, no blocking timeout.
 -- Each poll performs at most one connect/send/receive attempt. Close on every
 -- outcome. Never resend a completed request, including after a timeout.
-local function beginMagicQuery(ip,limit)
+local function beginMagicQuery(ip,limit,packet,authorize)
     ip=privateMagicIP(ip)
     if not ip then return nil,"IPv4 inválido" end
     local tcp
@@ -818,7 +818,8 @@ local function beginMagicQuery(ip,limit)
         assert(tcp:settimeout(0))
         local started=socket.gettime()
         return {tcp=tcp,socket=socket,ip=ip,started=started,deadline=started+limit,
-            phase="connect",sent=0,received="",request=string.char(0x81,0x8A,0x8B,0x96)}
+            phase="connect",sent=0,received="",request=packet or string.char(0x81,0x8A,0x8B,0x96),
+            write_only=packet~=nil,authorize=authorize}
     end)
     if not ok then if tcp then pcall(tcp.close,tcp) end;return nil,"Falha ao iniciar consulta" end
     return job
@@ -851,11 +852,18 @@ local function pollMagicQuery(job)
             end
             return false
         elseif job.phase=="send" then
+            if job.write_only then
+                if not job.authorize then return true,nil,"Escrita sem autorização" end
+                local allowed,reason=job.authorize()
+                if not allowed then return true,nil,reason or "Comando cancelado" end
+            end
             local last,why,partial=tcp:send(job.request,job.sent+1)
             local n=last or partial or job.sent
             if type(n)~="number" or n<job.sent or n>#job.request then return true,nil,"Envio inválido" end
             job.sent=n
-            if n==#job.request then job.phase="receive"
+            if n==#job.request then
+                if job.write_only then return true,true end
+                job.phase="receive"
             elseif why~="timeout" then return true,nil,tostring(why) end
             return false
         elseif job.phase=="receive" then
@@ -953,6 +961,7 @@ function DigitalClock:_invalidateMagicStates()
     end
 end
 function DigitalClock:_cancelMagicRefresh()
+    self:_cancelMagicOperation()
     if self.magic_refresh then UIManager:unschedule(self.magic_refresh);self.magic_refresh=nil end
     closeMagicQuery(self.magic_refresh_query);self.magic_refresh_query=nil
 end
@@ -977,6 +986,7 @@ function DigitalClock:_applyMagicReading(i,state,err)
 end
 local magicPowerIdentity
 function DigitalClock:_startMagicRefresh(preserve)
+    if self.magic_operation then return end
     self:_cancelMagicRefresh()
     self:_cancelMagicScan()
     if not self:_magicVisible() then return end
@@ -1046,7 +1056,7 @@ end
 
 -- One read-only pass after each completed interaction; never interrupt a wizard or scan.
 function DigitalClock:_refreshMagicAfterInteraction()
-    if not self:_magicVisible() or self.magic_refresh or self.magic_tcp_poll
+    if not self:_magicVisible() or self.magic_operation or self.magic_refresh or self.magic_tcp_poll
         or self.magic_wizard or self.magic_udp or self.magic_poll then return end
     self:_startMagicRefresh(true)
 end
@@ -1247,32 +1257,99 @@ function DigitalClock:_locateMagicIP(index)
     self.magic_wizard=dialog
     UIManager:show(dialog)
 end
-local function sendMagicPower(entry,want)
+-- One cooperative command at a time. A suspended coroutine never owns a
+-- socket outside its operation; cancellation closes it before discarding it.
+function DigitalClock:_cancelMagicOperation()
+    local op=self.magic_operation
+    if not op then return end
+    self.magic_operation=nil
+    if op.callback then UIManager:unschedule(op.callback) end
+    closeMagicQuery(op.job);op.job=nil
+    self:_invalidateMagicStates();self.scene=0
+    self.magic_status="Operação interrompida"
+end
+function DigitalClock:_magicOperationReady(op)
+    if self.magic_operation~=op or not self:_magicVisible() or not self:_magicOnline() then
+        return nil,"Operação cancelada"
+    end
+    for i=1,3 do
+        if self.magic_registry[tostring(i)]~=op.registry[i] then return nil,"Cadastro alterado" end
+    end
+    return true
+end
+function DigitalClock:_startMagicOperation(body)
+    if self.magic_operation then return end -- no queued or duplicate gestures
+    if not self:_magicVisible() or not self:_magicOnline() then
+        self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return
+    end
+    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp or self.magic_poll then
+        self:_magicSceneNotice("Conclua a consulta ou cadastro primeiro.");return
+    end
+    local op={registry={}}
+    for i=1,3 do op.registry[i]=self.magic_registry[tostring(i)] end
+    op.thread=coroutine.create(body)
+    self.magic_operation=op
+    local function tick()
+        if self.magic_operation~=op then return end
+        if not self:_magicOperationReady(op) then
+            self:_cancelMagicOperation()
+            if self:_magicVisible() then self:_panelRedraw() end
+            return
+        end
+        local ok,delay=coroutine.resume(op.thread)
+        if self.magic_operation~=op then return end
+        if not ok then
+            self:_cancelMagicOperation()
+            self.magic_status="Falha na operação · atualize estados"
+            if self:_magicVisible() then self:_panelRedraw() end
+            return
+        end
+        if coroutine.status(op.thread)=="dead" then
+            closeMagicQuery(op.job);op.job=nil;self.magic_operation=nil
+            self:_refreshMagicAfterInteraction()
+            return
+        end
+        UIManager:scheduleIn(math.max(0.05,tonumber(delay) or 0.05),op.callback)
+    end
+    op.callback=tick
+    self:_resetReturnTimer()
+    self.magic_status="Processando iluminação";self:_panelRedraw()
+    UIManager:scheduleIn(0.05,tick)
+end
+local function cooperativeMagicExchange(self,ip,limit,packet,entry)
+    local op=self.magic_operation
+    if not op or not self:_magicOperationReady(op) then return nil,"Operação cancelada" end
+    local authorize
+    if packet then
+        authorize=function()
+            local ready,why=self:_magicOperationReady(op)
+            if not ready then return nil,why end
+            return magicPowerIdentity(entry)
+        end
+    end
+    local job,err=beginMagicQuery(ip,limit,packet,authorize)
+    if not job then return nil,err end
+    op.job=job
+    while true do
+        coroutine.yield(0.05)
+        -- The scheduler verifies ownership, visibility, Wi-Fi and registry
+        -- before resuming. Authorization is also checked immediately at send.
+        local done,state,why=pollMagicQuery(job)
+        if done then op.job=nil;return state,why end
+    end
+end
+local function cooperativeMagicQuery(self,ip,limit)
+    return cooperativeMagicExchange(self,ip,limit or 1.5)
+end
+local function sendMagicPower(self,entry,want)
     if type(want)~="boolean" then return nil,"Estado inválido" end
     local ip=entry and privateMagicIP(entry.ip)
     if not ip then return nil,"IP inválido" end
-    local tcp
-    local ok,result=pcall(function()
-        local socket=require("socket")
-        tcp=assert(socket.tcp())
-        local deadline=socket.gettime()+1.5
-        local function timeout()
-            local remaining=deadline-socket.gettime()
-            assert(remaining>0,"Tempo limite atingido")
-            assert(tcp:settimeout(remaining,"t"));assert(tcp:settimeout(remaining,"b"))
-        end
-        timeout();assert(tcp:connect(ip,5577))
-        local identity,why=magicPowerIdentity(entry);assert(identity,why)
-        local power=want and 0x23 or 0x24
-        local packet=string.char(0x71,power,0x0F,(0x71+power+0x0F)%256)
-        timeout();assert(tcp:send(packet)==#packet,"Envio não confirmado")
-        return true
-    end)
-    if tcp then pcall(tcp.close,tcp) end
-    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
-    return result
+    local power=want and 0x23 or 0x24
+    local packet=string.char(0x71,power,0x0F,(0x71+power+0x0F)%256)
+    return cooperativeMagicExchange(self,ip,1.5,packet,entry)
 end
-function DigitalClock:_toggleMagicPower(i)
+function DigitalClock:_toggleMagicPowerBody(i)
     self:_resetReturnTimer()
     local function notice(msg)
         UIManager:show(InfoMessage:new{text=msg,timeout=5})
@@ -1285,7 +1362,7 @@ function DigitalClock:_toggleMagicPower(i)
     if not magicMAC(entry.mac) then notice("MAC ausente. Use Cadastrar fitas para confirmar a associação.");return end
     local previous=l.on
     if type(previous)~="boolean" then notice("Atualize o estado antes de acionar.");return end
-    local state,err=queryMagicState(entry.ip,1.5)
+    local state,err=cooperativeMagicQuery(self,entry.ip,1.5)
     local identity,why=magicPowerIdentity(entry)
     if not state or state.model~=0x33 or not identity then
         self:_applyMagicReading(i,nil,why or err);self.magic_status="Comando bloqueado";self:_panelRedraw()
@@ -1297,13 +1374,13 @@ function DigitalClock:_toggleMagicPower(i)
         notice("O estado mudou. Toque novamente se desejar alternar.");return
     end
     local want=not previous
-    local sent,senderr=sendMagicPower(entry,want)
+    self.scene=0
+    local sent,senderr=sendMagicPower(self,entry,want)
     -- A failed send may still have reached the device. Read back, never resend automatically.
-    local socket=require("socket")
-    socket.sleep(0.25)
-    local after,readerr=queryMagicState(entry.ip,1.5)
+    coroutine.yield(0.25)
+    local after,readerr=cooperativeMagicQuery(self,entry.ip,1.5)
     if sent and after and after.model==0x33 and after.on~=want then
-        socket.sleep(0.25);after,readerr=queryMagicState(entry.ip,1.5)
+        coroutine.yield(0.25);after,readerr=cooperativeMagicQuery(self,entry.ip,1.5)
     end
     local verified,verr=magicPowerIdentity(entry)
     if not verified or not after or after.model~=0x33 then
@@ -1347,34 +1424,16 @@ local function magicBrightnessPacket(rgb)
     local sum=0;for j=1,#packet do sum=(sum+packet:byte(j))%256 end
     return packet..string.char(sum)
 end
-local function sendMagicBrightness(entry,rgb)
+local function sendMagicBrightness(self,entry,rgb)
     local ip=entry and privateMagicIP(entry.ip)
     if not ip then return nil,"IP inválido" end
-    local tcp
-    local ok,result=pcall(function()
-        local socket=require("socket")
-        tcp=assert(socket.tcp())
-        local deadline=socket.gettime()+1.5
-        local function timeout()
-            local remaining=deadline-socket.gettime()
-            assert(remaining>0,"Tempo limite atingido")
-            assert(tcp:settimeout(remaining,"t"));assert(tcp:settimeout(remaining,"b"))
-        end
-        timeout();assert(tcp:connect(ip,5577))
-        local identity,why=magicPowerIdentity(entry);assert(identity,why)
-        local packet=magicBrightnessPacket(rgb)
-        timeout();assert(tcp:send(packet)==#packet,"Envio não confirmado")
-        return true
-    end)
-    if tcp then pcall(tcp.close,tcp) end
-    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
-    return result
+    return cooperativeMagicExchange(self,ip,1.5,magicBrightnessPacket(rgb),entry)
 end
 local function magicBrightnessMatches(state,target)
     return state and state.model==0x33 and state.on and state.mode==0x61
         and math.abs(state.r-target.r)<=1 and math.abs(state.g-target.g)<=1 and math.abs(state.b-target.b)<=1
 end
-function DigitalClock:_adjustMagicBrightness(i,delta)
+function DigitalClock:_adjustMagicBrightnessBody(i,delta)
     self:_resetReturnTimer()
     local function notice(msg) UIManager:show(InfoMessage:new{text=msg,timeout=5}) end
     if not self:_magicVisible() or not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
@@ -1384,7 +1443,7 @@ function DigitalClock:_adjustMagicBrightness(i,delta)
     if not entry or not l then notice("Cadastre esta fita primeiro.");return end
     if not magicMAC(entry.mac) then notice("MAC ausente. Use Cadastrar fitas para confirmar a associação.");return end
     if not l.magic_state then notice("Atualize o estado antes de ajustar.");return end
-    local state,err=queryMagicState(entry.ip,1.5)
+    local state,err=cooperativeMagicQuery(self,entry.ip,1.5)
     local identity,why=magicPowerIdentity(entry)
     if not state or state.model~=0x33 or not identity then
         self:_applyMagicReading(i,nil,why or err);self.magic_status="Comando bloqueado";self:_panelRedraw()
@@ -1396,12 +1455,13 @@ function DigitalClock:_adjustMagicBrightness(i,delta)
     end
     local target,reason=magicBrightnessTarget(state,delta)
     if not target then notice(reason);return end
-    local sent,senderr=sendMagicBrightness(entry,target)
+    self.scene=0
+    local sent,senderr=sendMagicBrightness(self,entry,target)
     -- Read back even after failed send; never resend automatically.
-    local socket=require("socket");socket.sleep(0.25)
-    local after,readerr=queryMagicState(entry.ip,1.5)
+    coroutine.yield(0.25)
+    local after,readerr=cooperativeMagicQuery(self,entry.ip,1.5)
     if sent and not magicBrightnessMatches(after,target) then
-        socket.sleep(0.25);after,readerr=queryMagicState(entry.ip,1.5)
+        coroutine.yield(0.25);after,readerr=cooperativeMagicQuery(self,entry.ip,1.5)
     end
     local verified,verr=magicPowerIdentity(entry)
     if not verified or not after or after.model~=0x33 then
@@ -1452,9 +1512,9 @@ function DigitalClock:_loadMagicScenes()
     end
     self.magic_scenes=cleanMagicScenes(saved)
 end
-local function magicSceneRead(entry)
+local function magicSceneRead(self,entry)
     if not entry or not magicMAC(entry.mac) then return nil,"Cadastro ou MAC ausente" end
-    local state,err=queryMagicState(entry.ip,1.5)
+    local state,err=cooperativeMagicQuery(self,entry.ip,1.5)
     if not state or state.model~=0x33 then return nil,err or "Modelo não confirmado" end
     local identity,why=magicPowerIdentity(entry)
     if not identity then return nil,why end
@@ -1481,12 +1541,12 @@ function DigitalClock:_magicSceneNotice(msg)
     self:_resetReturnTimer();self:_panelRedraw()
     UIManager:show(InfoMessage:new{text=msg})
 end
-function DigitalClock:_captureMagicScene(index)
+function DigitalClock:_captureMagicSceneBody(index)
     if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
     local next_scenes=cleanMagicScenes(self.magic_scenes);local captured={}
     for i=1,3 do
         local key=tostring(i);local entry=self.magic_registry[key]
-        local state,err=magicSceneRead(entry)
+        local state,err=magicSceneRead(self,entry)
         self:_applyMagicReading(i,state,err)
         if not state or (state.on and state.mode~=0x61) then
             self.scene=0;self.magic_status="Cena não salva"
@@ -1508,7 +1568,7 @@ function DigitalClock:_captureMagicScene(index)
     self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." salva. Nenhuma fita foi acionada.")
 end
 -- A scene is not atomic across controllers: stop on the first failed step, never retry writes.
-function DigitalClock:_applyMagicScene(index)
+function DigitalClock:_applyMagicSceneBody(index)
     if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
     local target=cleanMagicScenes(self.magic_scenes)[tostring(index)]
     if not target then self:_magicSceneNotice("Salve a cena primeiro.");return end
@@ -1528,27 +1588,26 @@ function DigitalClock:_applyMagicScene(index)
     for i=1,3 do
         local key=tostring(i);local entry=self.magic_registry[key]
         if not stillReady(i) then failure(i,"Rede ou associação alterada",0,true);return end
-        local state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+        local state,err=magicSceneRead(self,entry);self:_applyMagicReading(i,state,err)
         if not state then failure(i,err,0,true);return end
     end
-    local socket=require("socket")
     for i=1,3 do
         local key=tostring(i);local entry=self.magic_registry[key];local want=target[key]
-        local state,err=magicSceneRead(entry)
+        local state,err=magicSceneRead(self,entry)
         if not state then self:_applyMagicReading(i,nil,err);failure(i,err,i-1,false);return end
         if not stillReady(i) or self.magic_registry[key]~=entry then failure(i,"Rede ou associação alterada",i-1,false);return end
         if state.on~=want.on then
-            local sent,why=sendMagicPower(entry,want.on)
-            socket.sleep(0.25)
-            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+            local sent,why=sendMagicPower(self,entry,want.on)
+            coroutine.yield(0.25)
+            state,err=magicSceneRead(self,entry);self:_applyMagicReading(i,state,err)
             if not sent or not state or state.on~=want.on then failure(i,why or err,i-1,false);return end
         end
         -- Off snapshots do not write color. If powering on, power may briefly restore the previous color.
         if want.on and not magicSceneMatches(state,want) then
             if not stillReady(i) or self.magic_registry[key]~=entry then failure(i,"Rede ou associação alterada",i-1,false);return end
-            local sent,why=sendMagicBrightness(entry,want)
-            socket.sleep(0.25)
-            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+            local sent,why=sendMagicBrightness(self,entry,want)
+            coroutine.yield(0.25)
+            state,err=magicSceneRead(self,entry);self:_applyMagicReading(i,state,err)
             if not sent or not magicSceneMatches(state,want) then failure(i,why or err,i-1,false);return end
         end
         self:_applyMagicReading(i,state)
@@ -1559,7 +1618,7 @@ function DigitalClock:_applyMagicScene(index)
         local key=tostring(i)
         if not stillReady(i) then failure(i,"Rede ou associação alterada",matched,false);return end
         local entry=self.magic_registry[key]
-        local state,err=magicSceneRead(entry)
+        local state,err=magicSceneRead(self,entry)
         if not stillReady(i) or self.magic_registry[key]~=entry then failure(i,"Rede ou associação alterada",matched,false);return end
         self:_applyMagicReading(i,state,err)
         if magicSceneMatches(state,target[key]) then matched=matched+1 end
@@ -1568,7 +1627,7 @@ function DigitalClock:_applyMagicScene(index)
     else self.magic_status=matched.."/3 · cena incompleta";self:_magicSceneNotice("Nem todos os estados foram confirmados. Atualize antes de tentar novamente.") end
 end
 -- Explicit group power only. Verify all three endpoints before any write.
-function DigitalClock:_controlMagicGroup(action)
+function DigitalClock:_controlMagicGroupBody(action)
     if action~="on" and action~="off" then return end
     self:_resetReturnTimer()
     if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
@@ -1593,25 +1652,24 @@ function DigitalClock:_controlMagicGroup(action)
     for i=1,3 do
         local entry=self.magic_registry[tostring(i)]
         if not entry or not ready(i,entry) then fail(i,"Cadastro ou rede indisponível");return end
-        local state,err=magicSceneRead(entry)
+        local state,err=magicSceneRead(self,entry)
         self:_applyMagicReading(i,state,err)
         if not state or not ready(i,entry) then fail(i,err or "Rede ou associação alterada");return end
         plans[i]={entry=entry,before=state.on}
     end
-    local socket=require("socket")
     for i,plan in ipairs(plans) do
         if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
-        local state,err=magicSceneRead(plan.entry)
+        local state,err=magicSceneRead(self,plan.entry)
         if not state or not ready(i,plan.entry) then fail(i,err or "Rede ou associação alterada");return end
         if state.on~=plan.before then fail(i,"O estado mudou durante a consulta");return end
         if state.on~=want then
             self.scene=0;started=true
-            local sent,why=sendMagicPower(plan.entry,want)
+            local sent,why=sendMagicPower(self,plan.entry,want)
             -- Read only: tolerate delayed controller state; never repeat the power write.
             for _,delay in ipairs({0.25,0.25,0.50}) do
-                socket.sleep(delay)
+                coroutine.yield(delay)
                 if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
-                state,err=magicSceneRead(plan.entry)
+                state,err=magicSceneRead(self,plan.entry)
                 if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
                 if state and state.on==want then break end
                 if err=="MAC não confirmado. Confira IP e recadastre." or err=="Rede local diferente" then
@@ -1627,7 +1685,7 @@ function DigitalClock:_controlMagicGroup(action)
     completed=0
     for i,plan in ipairs(plans) do
         if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
-        local state,err=magicSceneRead(plan.entry)
+        local state,err=magicSceneRead(self,plan.entry)
         if not state or not ready(i,plan.entry) or state.on~=want then fail(i,err or "Estado final não confirmado");return end
         self:_applyMagicReading(i,state);completed=completed+1
     end
@@ -1635,9 +1693,29 @@ function DigitalClock:_controlMagicGroup(action)
     self:_resetReturnTimer();self:_panelRedraw()
 end
 
+function DigitalClock:_toggleMagicPower(i)
+    self:_startMagicOperation(function() self:_toggleMagicPowerBody(i) end)
+end
+
+function DigitalClock:_adjustMagicBrightness(i,delta)
+    self:_startMagicOperation(function() self:_adjustMagicBrightnessBody(i,delta) end)
+end
+
+function DigitalClock:_captureMagicScene(index)
+    self:_startMagicOperation(function() self:_captureMagicSceneBody(index) end)
+end
+
+function DigitalClock:_applyMagicScene(index)
+    self:_startMagicOperation(function() self:_applyMagicSceneBody(index) end)
+end
+
+function DigitalClock:_controlMagicGroup(action)
+    self:_startMagicOperation(function() self:_controlMagicGroupBody(action) end)
+end
+
 -- Secondary commands remain accessible without crowding the approved screen.
 function DigitalClock:_showMagicControls(index)
-    if self.magic_wizard then return end
+    if self.magic_operation or self.magic_wizard then return end
     if self.magic_tcp_poll then
         self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw();self:_refreshMagicAfterInteraction();return
     end
@@ -1674,6 +1752,7 @@ function DigitalClock:_showMagicControls(index)
 end
 
 function DigitalClock:_showMagicSceneDialog(index)
+    if self.magic_operation then return end
     if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then
         UIManager:show(InfoMessage:new{text="Conclua a consulta ou cadastro primeiro.",timeout=4});return
     end
