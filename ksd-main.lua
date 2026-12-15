@@ -805,6 +805,76 @@ local function queryMagicState(ip,limit)
     return result,reason
 end
 
+-- Read-only cooperative TCP query: no fork, no sleep, no blocking timeout.
+-- Each poll performs at most one connect/send/receive attempt. Close on every
+-- outcome. Never resend a completed request, including after a timeout.
+local function beginMagicQuery(ip,limit)
+    ip=privateMagicIP(ip)
+    if not ip then return nil,"IPv4 inválido" end
+    local tcp
+    local ok,job=pcall(function()
+        local socket=require("socket")
+        tcp=assert(socket.tcp())
+        assert(tcp:settimeout(0))
+        local started=socket.gettime()
+        return {tcp=tcp,socket=socket,ip=ip,started=started,deadline=started+limit,
+            phase="connect",sent=0,received="",request=string.char(0x81,0x8A,0x8B,0x96)}
+    end)
+    if not ok then if tcp then pcall(tcp.close,tcp) end;return nil,"Falha ao iniciar consulta" end
+    return job
+end
+local function closeMagicQuery(job)
+    if job and job.tcp then
+        pcall(job.tcp.close,job.tcp)
+        job.tcp=nil
+    end
+end
+local function pollMagicQuery(job)
+    if not job or not job.tcp then return true,nil,"Consulta encerrada" end
+    local ok,done,state,err=pcall(function()
+        local now=job.socket.gettime()
+        if now<job.started or now>=job.deadline then return true,nil,"Tempo limite atingido" end
+        local tcp=job.tcp
+        if job.phase=="connect" then
+            local connected,why=tcp:connect(job.ip,5577)
+            if connected or why=="already connected" then job.phase="send"
+            elseif why~="timeout" and why~="Operation already in progress" then return true,nil,tostring(why)
+            else job.phase="connecting" end
+            return false
+        elseif job.phase=="connecting" then
+            local _,writable,why=job.socket.select(nil,{tcp},0)
+            if why and why~="timeout" then return true,nil,tostring(why) end
+            if writable and #writable>0 then
+                local connected,reason=tcp:connect(job.ip,5577)
+                if connected or reason=="already connected" then job.phase="send"
+                elseif reason~="timeout" and reason~="Operation already in progress" then return true,nil,tostring(reason) end
+            end
+            return false
+        elseif job.phase=="send" then
+            local last,why,partial=tcp:send(job.request,job.sent+1)
+            local n=last or partial or job.sent
+            if type(n)~="number" or n<job.sent or n>#job.request then return true,nil,"Envio inválido" end
+            job.sent=n
+            if n==#job.request then job.phase="receive"
+            elseif why~="timeout" then return true,nil,tostring(why) end
+            return false
+        elseif job.phase=="receive" then
+            local data,why,partial=tcp:receive(14-#job.received)
+            job.received=job.received..(data or partial or "")
+            if #job.received==14 then
+                local parsed,reason=decodeMagicState(job.received)
+                return true,parsed,reason
+            end
+            if #job.received>14 or why~="timeout" then return true,nil,"Resposta incompleta: "..tostring(why) end
+            return false
+        end
+        return true,nil,"Fase inválida"
+    end)
+    if not ok then closeMagicQuery(job);return true,nil,"Falha TCP" end
+    if done then closeMagicQuery(job) end
+    return done,state,err
+end
+
 function DigitalClock:_showMagicIPDialog()
     self:_cancelMagicRefresh();self:_cancelMagicScan()
     if not self.preview.wifi or self:_wifiState()==false then
@@ -884,6 +954,7 @@ function DigitalClock:_invalidateMagicStates()
 end
 function DigitalClock:_cancelMagicRefresh()
     if self.magic_refresh then UIManager:unschedule(self.magic_refresh);self.magic_refresh=nil end
+    closeMagicQuery(self.magic_refresh_query);self.magic_refresh_query=nil
 end
 function DigitalClock:_magicVisible()
     return self.panel_open and not self.return_suspended and self.page==2 and not self.settings_open
@@ -921,31 +992,42 @@ function DigitalClock:_startMagicRefresh(preserve)
     end
     self.magic_status="Consultando estados"
     local index,good=0,0
+    local entry
     local callback
     callback=function()
         if self.magic_refresh~=callback then return end
         if not self:_magicVisible() or not self:_magicOnline() then
-            self:_cancelMagicRefresh(); self:_invalidateMagicStates();self.scene=0;self.magic_status="Consulta interrompida"
+            self:_cancelMagicRefresh();self:_invalidateMagicStates();self.scene=0;self.magic_status="Consulta interrompida"
             if self:_magicVisible() then self:_panelRedraw() end
             return
         end
-        repeat index=index+1 until index>3 or self.magic_registry[tostring(index)]
-        if index>3 then
-            self.magic_refresh=nil
-            self.scene=(previous_scene~=0 and self:_magicSceneStillMatches(previous_scene)) and previous_scene or 0
-            self.magic_status=good.."/3 OK · "..(good==3 and "controle ativo" or good==0 and "indisponível" or "controle parcial")
-            self:_panelRedraw();return
-        end
-        local entry=self.magic_registry[tostring(index)]
         local state,err
-        if magicMAC(entry.mac) then
-            state,err=queryMagicState(entry.ip,2.5)
+        if self.magic_refresh_query then
+            if self.magic_registry[tostring(index)]~=entry then
+                self:_cancelMagicRefresh();self:_invalidateMagicStates();self.scene=0
+                self.magic_status="Cadastro alterado";self:_panelRedraw();return
+            end
+            local done
+            done,state,err=pollMagicQuery(self.magic_refresh_query)
+            if not done then UIManager:scheduleIn(0.10,callback);return end
+            self.magic_refresh_query=nil
             if state and state.model==0x33 then
                 local verified,why=magicPowerIdentity(entry)
                 if not verified then state=nil;err=why end
             end
         else
-            err="MAC ausente. Recadastre a fita."
+            repeat index=index+1 until index>3 or self.magic_registry[tostring(index)]
+            if index>3 then
+                self.magic_refresh=nil
+                self.scene=(previous_scene~=0 and self:_magicSceneStillMatches(previous_scene)) and previous_scene or 0
+                self.magic_status=good.."/3 OK · "..(good==3 and "controle ativo" or good==0 and "indisponível" or "controle parcial")
+                self:_panelRedraw();return
+            end
+            entry=self.magic_registry[tostring(index)]
+            if magicMAC(entry.mac) then
+                self.magic_refresh_query,err=beginMagicQuery(entry.ip,2.5)
+                if self.magic_refresh_query then UIManager:scheduleIn(0.05,callback);return end
+            else err="MAC ausente. Recadastre a fita." end
         end
         self:_applyMagicReading(index,state,err)
         if state and state.model==0x33 then
@@ -956,7 +1038,7 @@ function DigitalClock:_startMagicRefresh(preserve)
             self.lights[index].status="Identidade não confirmada"
         end
         self:_panelRedraw()
-        UIManager:scheduleIn(0.15,callback)
+        UIManager:scheduleIn(0.05,callback)
     end
     self.magic_refresh=callback
     self:_panelRedraw();UIManager:scheduleIn(0.15,callback)
@@ -1620,6 +1702,7 @@ function DigitalClock:_closeMagicWizard()
     end
 end
 function DigitalClock:_cancelMagicTCPScan()
+    closeMagicQuery(self.magic_scan_query);self.magic_scan_query=nil
     if self.magic_tcp_poll then
         UIManager:unschedule(self.magic_tcp_poll);self.magic_tcp_poll=nil
         self.magic_status='Busca cancelada'
@@ -1735,6 +1818,7 @@ function DigitalClock:_startMagicTCPScan()
         return true
     end
     local function finishScan(expired)
+        closeMagicQuery(self.magic_scan_query);self.magic_scan_query=nil
         self.magic_tcp_poll=nil;self:_resetReturnTimer()
         self.magic_status=#results..'/3 encontradas';self:_panelRedraw()
         if #results==3 then
@@ -1751,10 +1835,21 @@ function DigitalClock:_startMagicTCPScan()
         if not stillScanning(poll) then return end
         local left=remaining()
         if left<=0 then finishScan(true);return end
-        idx=idx+1
-        local ip=candidates[idx]
+        local ip,state
+        if self.magic_scan_query then
+            ip=candidates[idx]
+            local done
+            done,state=pollMagicQuery(self.magic_scan_query)
+            if not done then UIManager:scheduleIn(0.05,poll);return end
+            self.magic_scan_query=nil
+        else
+            idx=idx+1;ip=candidates[idx]
+            if ip then
+                self.magic_scan_query=beginMagicQuery(ip,math.min(0.65,left))
+                if self.magic_scan_query then UIManager:scheduleIn(0.05,poll);return end
+            end
+        end
         if ip then
-            local state=queryMagicState(ip,math.min(0.65,left))
             if not stillScanning(poll) then return end
             if remaining()<=0 then finishScan(true);return end
             if state and state.model==0x33 then
