@@ -15,7 +15,7 @@ jobs:
           git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git hash-object ksd-main.lua)" = "c87d1da32642729034598ae04ac95c2ef9a6a143"
+          test "$(git hash-object ksd-main.lua)" = "b3fcafa86b902a01400d6555fcbcf1848eefd968"
       - name: Install LuaJIT and LuaSocket
         run: |
           sudo apt-get update
@@ -29,7 +29,7 @@ jobs:
           def between(a,b):
               i=s.index(a)
               return s[i:s.index(b,i+len(a))]
-          pieces=[between("local function privateMagicIP(", "local function queryMagicState("),
+          pieces=[between("local function privateMagicIP(", "-- Read-only cooperative TCP query"),
                   between("local function beginMagicQuery(", "function DigitalClock:_showMagicIPDialog()")]
           Path("/tmp/ksd-network-test.lua").write_text("\n".join(pieces)+r'''
           local real=require("socket")
@@ -149,13 +149,19 @@ jobs:
               return s[i:s.index(b,i+len(a))]
           pieces=[
               'local DigitalClock={}; local UIManager={}; local InfoMessage={new=function(_,o)return o end}',
-              between("local function privateMagicIP(", "local function queryMagicState("),
+              between("local function privateMagicIP(", "-- Read-only cooperative TCP query"),
               between("local function beginMagicQuery(", "function DigitalClock:_showMagicIPDialog()"),
               between("local function magicMAC(", "local function magicEntry("),
               between("function DigitalClock:_invalidateMagicStates()", "function DigitalClock:_cancelMagicRefresh()"),
               between("function DigitalClock:_applyMagicReading(", "local magicPowerIdentity"),
               'local identityOK=true; local magicPowerIdentity=function(e) return identityOK, "MAC não confirmado" end',
-              between("-- One cooperative command at a time.", "-- Secondary commands remain accessible")
+              between("-- One cooperative command at a time.", "-- Secondary commands remain accessible"),
+              between("function DigitalClock:_showMagicIPDialog()", "-- Local registry only"),
+              between("local function magicEntry(", "function DigitalClock:_loadMagicRegistry()"),
+              between("function DigitalClock:_saveMagicRegistry(", "-- Local /24 discovery"),
+              'local route={iface="wlan0",prefix="192.168.1."}; local neighbors={}; local routeOK=true; local function magicSubnet() return routeOK and route or nil end; local function magicARP() return neighbors end',
+              between("local function magicIPCandidate(", "-- One cooperative command at a time."),
+              between("function DigitalClock:_closeMagicWizard()", "function DigitalClock:_startMagicTCPScan()")
           ]
           Path("/tmp/ksd-actions-test.lua").write_text("\n".join(pieces)+r'''
           local now,queue,created,closed,writes=0,{},0,0,{}
@@ -296,6 +302,79 @@ jobs:
           o=reset();device(1).on=true;o:_toggleMagicPower(1);finish(o)
           assert(#writes==0 and o.lights[1].on)
           print("PASS stale displayed state refreshes without writing")
+          
+          local mockDialog={}
+          function mockDialog:new(o)
+              o.getInputText=function(self)return self.input end
+              o.onShowKeyboard=function() end
+              return o
+          end
+          package.loaded["ui/widget/inputdialog"]=mockDialog
+          package.loaded["ui/widget/buttondialog"]=mockDialog
+          function UIManager:close() end
+          function DigitalClock:_cancelMagicRefresh() self:_cancelMagicOperation() end
+          function DigitalClock:_cancelMagicScan() self:_cancelMagicTCPScan() end
+          function DigitalClock:_cancelReturnTimer() end
+          function DigitalClock:_startMagicRefresh() if not self.magic_operation then self.refreshes=self.refreshes+1 end end
+          function DigitalClock:_wifiState() return self.online end
+          function DigitalClock:_savePanelSettings(k,v)
+              self.saves=(self.saves or 0)+1;return not self.failSave
+          end
+          local function setup()
+              local o=reset()
+              o.preview={wifi=true};o.dimen={w=1024};o.panel_open=true
+              routeOK=true;neighbors={}
+              for _,e in pairs(o.magic_registry) do neighbors[e.ip]=e.mac end
+              return o
+          end
+          local function button(o,label)
+              for _,row in ipairs(assert(o.magic_wizard).buttons) do
+                  for _,b in ipairs(row) do if b.text==label then return b.callback end end
+              end
+              error("button missing: "..label)
+          end
+          o=setup();o:_showMagicIPDialog();o.magic_wizard.input="192.168.1.2"
+          local submit=button(o,"Consultar");submit();submit()
+          assert(o.magic_operation and not o.magic_wizard)
+          finish(o);assert(#writes==0 and o.magic_status=="Consulta TCP OK" and not o.saves)
+          print("PASS manual diagnostic read-only and stale submit")
+          o=setup();o:_showMagicRegistryDialog(1)
+          o.magic_wizard.input="192.168.1.2, AABBCCDDEE11"
+          button(o,"Salvar")();finish(o)
+          assert(o.saves==1 and o.magic_registry["1"].mac=="AABBCCDDEE11" and #writes==0)
+          o=setup();local old=o.magic_registry;o:_showMagicRegistryDialog(1)
+          o.magic_wizard.input="192.168.1.2, AABBCCDDEE11"
+          button(o,"Salvar")();reach(o,function(op)return op and op.job end)
+          o.online=false;finish(o);assert(o.magic_registry==old and not o.saves and #writes==0)
+          o=setup();old=o.magic_registry;o:_showMagicRegistryDialog(1);o.failSave=true
+          button(o,"Salvar")();finish(o);assert(o.magic_registry==old and o.saves==1 and #writes==0)
+          print("PASS manual registry, cancellation, persistence failure")
+          o=setup();old=o.magic_registry;devices["192.168.1.5"]=device(1)
+          neighbors["192.168.1.5"]=neighbors["192.168.1.2"];neighbors["192.168.1.2"]=nil
+          o:_locateMagicIP(1);finish(o);assert(o.magic_wizard and o.magic_registry==old and not o.saves)
+          button(o,"Confirmar")();finish(o)
+          assert(o.saves==1 and o.magic_registry["1"].ip=="192.168.1.5" and #writes==0)
+          o=setup();old=o.magic_registry;devices["192.168.1.5"]=device(1)
+          neighbors["192.168.1.5"]=neighbors["192.168.1.2"];neighbors["192.168.1.2"]=nil
+          o:_locateMagicIP(1);finish(o);local confirm=button(o,"Confirmar")
+          routeOK=false;confirm();finish(o);assert(o.magic_registry==old and not o.saves and #writes==0)
+          print("PASS IP recovery requires explicit confirmation and fresh route")
+          local function chooseAll(o)
+              local results={}
+              for i=1,3 do results[i]=o.magic_registry[tostring(i)] end
+              o:_showMagicWizard(results,route)
+              for i=1,3 do local e=results[i];button(o,e.ip.."  |  "..e.mac)() end
+              local submit=button(o,"Cadastrar todas");submit();submit()
+          end
+          o=setup();old=o.magic_registry;chooseAll(o);finish(o)
+          assert(o.saves==1 and o.magic_registry~=old and #writes==0)
+          o=setup();old=o.magic_registry;chooseAll(o)
+          reach(o,function(op)return op and op.job and op.job.ip=="192.168.1.4" end)
+          neighbors["192.168.1.2"]=nil
+          -- Mock identity for final association check, equivalent to real ARP mismatch.
+          identityOK=false;finish(o)
+          assert(o.magic_registry==old and not o.saves and #writes==0)
+          print("PASS all-device registry validation commits once or preserves old registry")
           ''')
           PY
           luajit /tmp/ksd-actions-test.lua
