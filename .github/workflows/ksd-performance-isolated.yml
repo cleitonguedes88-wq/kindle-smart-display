@@ -1,0 +1,115 @@
+name: KSD - Performance isolated tests
+on:
+  push:
+    branches: [test/ksd-v1.7.0-rendering]
+permissions: {}
+jobs:
+  rendering:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch exact candidate and test sources
+        run: |
+          set -eu
+          git init
+          git fetch --depth=1 https://github.com/cleitonguedes88-wq/kindle-smart-display.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object ksd-main.lua)" = "8438926038b30a05ef2d38df38388871793c94da"
+      - name: Install LuaJIT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
+      - name: Compile full candidate without executing it
+        run: luajit -b ksd-main.lua /tmp/ksd-perf.luac
+      - name: Test actual rendering helpers in isolation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path("ksd-main.lua").read_text()
+          def between(a,b):
+              return s[s.index(a):s.index(b,s.index(a)+len(a))]
+          pieces = [
+              "local DigitalClock={}\nlocal Geom={new=function(_,v)return v end}\n",
+              between("local CLOCK_CARD_X=", "-- Bound retained XText"),
+              between("function DigitalClock:_clearPainterCache()", "function DigitalClock:_clockStatusKeys"),
+              between("local function compileClockArcs", "-- Cache only small text layouts"),
+              between("local PAINTER_TEXT_LIMIT=", "local function panelPainter"),
+              between("function DigitalClock:_panelRedraw(", "function DigitalClock:onPanelSwipe"),
+          ]
+          Path("/tmp/ksd-test.lua").write_text("\n".join(pieces)+r'''
+          local cache={texts={},count=0,tick=0}
+          local builds,frees=0,0
+          local function build()
+              builds=builds+1
+              return {free=function() frees=frees+1 end},{w=10,h=20}
+          end
+          local first=cachedPanelText(cache,"first",build)
+          local again,_,hit=cachedPanelText(cache,"first",build)
+          assert(first==again and hit and builds==1)
+          for i=1,31 do cachedPanelText(cache,tostring(i),build) end
+          assert(cache.count==32 and frees==0)
+          cachedPanelText(cache,"first",build)
+          cachedPanelText(cache,"extra",build)
+          assert(cache.count==32 and cache.texts["first"] and not cache.texts["1"] and frees==1)
+          for i=1,1000 do cachedPanelText(cache,"rolling"..i,build) end
+          assert(cache.count==32 and builds-frees==32)
+          local self={visual_painter_cache=cache}
+          DigitalClock._clearPainterCache(self)
+          assert(not self.visual_painter_cache and builds==frees)
+          DigitalClock._clearPainterCache(self)
+          print("PASS cache hit, LRU eviction, 1000 insertions, idempotent cleanup")
+          for i=1,29 do assert(not DigitalClock._clockMaintenance(self,1)) end
+          assert(not DigitalClock._clockMaintenance(self,0))
+          assert(DigitalClock._clockMaintenance(self,1) and self.visual_partial_ticks==0)
+          assert(not DigitalClock._clockMaintenance(self,1))
+          UIManager={setDirty=function(_,_,mode,_) self.mode=mode end}
+          self.panel_open=true;self.page=1;self.settings_open=false;self.night_active=false
+          DigitalClock._panelRedraw(self)
+          assert(self.mode=="full" and self.visual_partial_ticks==0)
+          DigitalClock._panelRedraw(self)
+          assert(self.mode=="ui")
+          self.page=2;DigitalClock._panelRedraw(self);assert(self.mode=="full")
+          self.settings_open=true;DigitalClock._panelRedraw(self);assert(self.mode=="full")
+          self.night_active=true;DigitalClock._panelRedraw(self);assert(self.mode=="full")
+          DigitalClock._panelRedraw(self,true);assert(self.mode=="full")
+          print("PASS maintenance threshold, navigation, settings and night refresh")
+          self.dimen={w=1024,h=758,x=0,y=0}
+          self.last_digit_time="1948"
+          local n,r=DigitalClock._updateClockDigits(self,"1949")
+          assert(n==1 and r.x==760 and r.w==207)
+          n,r=DigitalClock._updateClockDigits(self,"1950")
+          assert(n==2 and r.x==546 and r.w==421)
+          n,r=DigitalClock._updateClockDigits(self,"1950");assert(n==0 and not r)
+          print("PASS dirty rectangle geometry")
+          local ffi=require("ffi")
+          for _,dims in ipairs({{1024,758},{758,560},{800,600},{1200,900}}) do
+              local w,h=dims[1],dims[2]; local sx,sy=w/1024,h/758
+              for _,fallback in ipairs({false,true}) do
+                  local a,b=ffi.new("uint8_t[?]",w*h),ffi.new("uint8_t[?]",w*h)
+                  ffi.fill(a,w*h,15);ffi.fill(b,w*h,15)
+                  local function paint(buf,x,y,ww,hh,l)
+                      assert(x>=0 and y>=0 and x+ww<=w and y+hh<=h)
+                      if l==15 and fallback then l=14 end
+                      for yy=y,y+hh-1 do ffi.fill(buf+yy*w+x,ww,l) end
+                  end
+                  for i=7,1,-1 do
+                      local xx=58+(i-1)*100
+                      for j=0,439 do
+                          local dy=j<165 and 165-j-0.5 or j>=275 and j-275+0.5 or 0
+                          local d=165-math.sqrt(math.max(0,165*165-dy*dy))
+                          local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
+                          local x0,x1=math.floor((xx+d)*sx),math.floor((xx+d+(342-2*d))*sx)
+                          local y0,y1=math.floor((100+j)*sy),math.floor((101+j)*sy)
+                          if x1>x0 and y1>y0 then paint(a,x0,y0,x1-x0,y1-y0,level) end
+                      end
+                  end
+                  local runs=compileClockArcs(w,h,fallback)
+                  for _,r in ipairs(runs) do paint(b,r.x,r.y,r.w,r.h,r.level) end
+                  assert(ffi.string(a,w*h)==ffi.string(b,w*h),"pixel difference")
+                  print("PASS raster "..w.."x"..h.." fallback="..tostring(fallback).." runs="..#runs)
+              end
+          end
+          ''')
+          PY
+          luajit /tmp/ksd-test.lua
