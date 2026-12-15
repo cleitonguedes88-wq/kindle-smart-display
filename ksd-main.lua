@@ -780,31 +780,6 @@ local function decodeMagicState(data)
     return {model=data:byte(2),on=p==0x23,r=data:byte(7),g=data:byte(8),b=data:byte(9),mode=data:byte(4),hex=table.concat(hex,"-")}
 end
 
-local function queryMagicState(ip,limit)
-    ip=privateMagicIP(ip)
-    if not ip then return nil,"Informe um IPv4 privado válido" end
-    local tcp
-    local ok,result,reason=pcall(function()
-        local socket=require("socket")
-        tcp=assert(socket.tcp())
-        local deadline=socket.gettime()+(limit or 5)
-        local function timeout()
-            local remaining=deadline-socket.gettime()
-            assert(remaining>0,"Tempo limite atingido")
-            assert(tcp:settimeout(remaining,"t"))
-            assert(tcp:settimeout(remaining,"b"))
-        end
-        timeout(); assert(tcp:connect(ip,5577))
-        timeout(); assert(tcp:send(string.char(0x81,0x8A,0x8B,0x96)))
-        timeout(); local data,err=tcp:receive(14)
-        if not data then return nil,"Resposta incompleta: "..tostring(err) end
-        return decodeMagicState(data)
-    end)
-    if tcp then pcall(tcp.close,tcp) end
-    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
-    return result,reason
-end
-
 -- Read-only cooperative TCP query: no fork, no sleep, no blocking timeout.
 -- Each poll performs at most one connect/send/receive attempt. Close on every
 -- outcome. Never resend a completed request, including after a timeout.
@@ -884,23 +859,28 @@ local function pollMagicQuery(job)
 end
 
 function DigitalClock:_showMagicIPDialog()
+    if self.magic_operation then return end
     self:_cancelMagicRefresh();self:_cancelMagicScan()
     if not self.preview.wifi or self:_wifiState()==false then
         UIManager:show(InfoMessage:new{text="Conecte o Kindle à rede Wi-Fi local.",timeout=4});return
     end
     local InputDialog=require("ui/widget/inputdialog")
     local dialog
+    local function close()
+        if self.magic_wizard~=dialog then return false end
+        self:_closeMagicWizard();self:_resetReturnTimer();return true
+    end
     dialog=InputDialog:new{
         title="Consultar IP — Magic Home",input=self.magic_last_ip or "",input_type="text",
-        buttons={{{text="Cancelar",id="close",callback=function() UIManager:close(dialog); self:_resetReturnTimer();self:_refreshMagicAfterInteraction() end},
+        buttons={{{text="Cancelar",id="close",callback=function() if close() then self:_refreshMagicAfterInteraction() end end},
         {text="Consultar",is_enter_default=true,callback=function()
+            if self.magic_wizard~=dialog or not self:_magicVisible() then return end
             local ip=privateMagicIP(dialog:getInputText())
             if not ip then UIManager:show(InfoMessage:new{text="Digite um IPv4 privado válido.",timeout=3});return end
-            UIManager:close(dialog)
-            if not self.panel_open then return end
+            if not close() then return end
             self.magic_last_ip=ip -- RAM only; never included in the OTA payload or persisted.
-            self:_resetReturnTimer()
-            local state,err=queryMagicState(ip)
+            self:_startMagicOperation(function()
+            local state,err=self:_magicReadOperationQuery(ip,5)
             local message
             if state then
                 self.magic_status="Consulta TCP OK"
@@ -910,9 +890,11 @@ function DigitalClock:_showMagicIPDialog()
                 message="IP: "..ip.."\nFalha: "..tostring(err).."\nConfira a rede local e o IP. Nenhuma fita acionada."
             end
             self:_resetReturnTimer();self:_panelRedraw()
-            UIManager:show(InfoMessage:new{text=message});self:_refreshMagicAfterInteraction()
+            UIManager:show(InfoMessage:new{text=message})
+            end)
         end}}},
     }
+    self.magic_wizard=dialog;self:_cancelReturnTimer()
     UIManager:show(dialog);dialog:onShowKeyboard()
 end
 
@@ -1074,14 +1056,18 @@ function DigitalClock:_saveMagicRegistry(index,entry)
     return true
 end
 function DigitalClock:_showMagicRegistryDialog(index)
+    if self.magic_operation then return end
     self:_cancelMagicRefresh();self:_cancelMagicScan();self:_resetReturnTimer()
     local key=tostring(index)
     local old=self.magic_registry[key]
     local InputDialog=require("ui/widget/inputdialog")
     local dialog
+    local function close()
+        if self.magic_wizard~=dialog then return false end
+        self:_closeMagicWizard();self:_resetReturnTimer();return true
+    end
     local function finish()
-        UIManager:close(dialog)
-        if self.panel_open then self:_resetReturnTimer();self:_startMagicRefresh() end
+        if close() and self:_magicVisible() then self:_startMagicRefresh() end
     end
     local function notice(message)
         UIManager:show(InfoMessage:new{text=message,timeout=4})
@@ -1091,31 +1077,34 @@ function DigitalClock:_showMagicRegistryDialog(index)
         input=old and (old.ip..", "..(old.mac or "")) or "",input_type="text",
         buttons={{{text="Cancelar",id="close",callback=finish},
         {text="Remover",callback=function()
-            if not self.panel_open then UIManager:close(dialog);return end
+            if self.magic_wizard~=dialog or not self:_magicVisible() or self.magic_registry[key]~=old then return end
             if not self:_saveMagicRegistry(index,nil) then notice("Falha ao salvar cadastro.");return end
             finish()
         end},
         {text="Localizar IP",callback=function()
-            if not self.panel_open then UIManager:close(dialog);return end
-            UIManager:close(dialog);self:_locateMagicIP(index)
+            if self.magic_wizard~=dialog or not self:_magicVisible() then return end
+            if close() then self:_locateMagicIP(index) end
         end},
         {text="Salvar",is_enter_default=true,callback=function()
-            if not self.panel_open then UIManager:close(dialog);return end
-            self:_resetReturnTimer()
+            if self.magic_wizard~=dialog or not self:_magicVisible() or self.magic_registry[key]~=old then return end
             local entry=magicEntry(dialog:getInputText())
             if not entry then notice("Digite IP privado, vírgula e MAC (12 caracteres hexadecimais).") ;return end
             for k,v in pairs(self.magic_registry) do
                 if k~=key and (entry.ip==v.ip or entry.mac==v.mac) then notice("IP ou MAC já cadastrado em outra fita.");return end
             end
             if not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
-            local state=queryMagicState(entry.ip)
+            if not close() then return end
+            self:_startMagicOperation(function()
+            local state=self:_magicReadOperationQuery(entry.ip,5)
             if not state or state.model~=0x33 then notice("IP não respondeu como modelo 0x33. Cadastro não alterado.");return end
             local verified,why=magicPowerIdentity(entry)
             if not verified then notice((why or "Identidade não confirmada").." Cadastro não alterado.");return end
             if not self:_saveMagicRegistry(index,entry) then notice("Falha ao salvar cadastro.");return end
-            finish()
+            self.scene=0;self:_invalidateMagicStates();self.magic_status="Cadastro atualizado";self:_panelRedraw()
+            end)
         end}}},
     }
+    self.magic_wizard=dialog;self:_cancelReturnTimer()
     UIManager:show(dialog);dialog:onShowKeyboard()
 end
 
@@ -1195,7 +1184,9 @@ local function magicIPCandidate(registry,index,route,neighbors)
     return {ip=found,mac=mac}
 end
 function DigitalClock:_locateMagicIP(index)
+    if self.magic_operation then return end
     self:_cancelMagicRefresh();self:_cancelMagicScan();self:_resetReturnTimer()
+    self:_startMagicOperation(function()
     local function notice(msg)
         UIManager:show(InfoMessage:new{text=msg,timeout=5})
     end
@@ -1218,7 +1209,7 @@ function DigitalClock:_locateMagicIP(index)
         end
         local entry,why=magicIPCandidate(self.magic_registry,index,current,magicARP(current))
         if not entry or entry.ip~=candidate.ip or entry.mac~=candidate.mac then return nil,why or "IP mudou" end
-        local state,reason=queryMagicState(entry.ip,1.5)
+        local state,reason=self:_magicReadOperationQuery(entry.ip,1.5)
         if not state or state.model~=0x33 then return nil,reason or "Modelo não confirmado" end
         local verified,message=magicPowerIdentity(entry)
         if not verified then return nil,message end
@@ -1237,7 +1228,7 @@ function DigitalClock:_locateMagicIP(index)
     end
     local ok,why=validate()
     if not ok then notice((why or "Identidade não confirmada")..". Cadastro preservado.");return end
-    if candidate.ip==old.ip then notice("O IP cadastrado continua correto.");self:_startMagicRefresh();return end
+    if candidate.ip==old.ip then notice("O IP cadastrado continua correto.");return end
     local ButtonDialog=require("ui/widget/buttondialog")
     local dialog
     local function close()
@@ -1247,15 +1238,18 @@ function DigitalClock:_locateMagicIP(index)
     self:_cancelReturnTimer()
     dialog=ButtonDialog:new{title=self.lights[index].name..": atualizar IP?\n"..old.ip.." → "..candidate.ip.."\nMAC preservado. Nenhuma fita será acionada.",
         dismissable=false,width=math.floor(self.dimen.w*0.85),
-        buttons={{{text="Cancelar",callback=close},{text="Confirmar",callback=function()
+        buttons={{{text="Cancelar",callback=function() if close() then self:_refreshMagicAfterInteraction() end end},{text="Confirmar",callback=function()
             if not close() then return end
+            self:_startMagicOperation(function()
             local confirmed,reason=validate()
             if not confirmed then notice((reason or "Identidade não confirmada")..". Cadastro preservado.");return end
             if not self:_saveMagicRegistry(index,candidate) then notice("Falha ao salvar cadastro.");return end
-            self:_startMagicRefresh()
+            self.scene=0;self:_invalidateMagicStates();self.magic_status="Cadastro atualizado";self:_panelRedraw()
+            end)
         end}}}}
     self.magic_wizard=dialog
     UIManager:show(dialog)
+    end)
 end
 -- One cooperative command at a time. A suspended coroutine never owns a
 -- socket outside its operation; cancellation closes it before discarding it.
@@ -1340,6 +1334,9 @@ local function cooperativeMagicExchange(self,ip,limit,packet,entry)
 end
 local function cooperativeMagicQuery(self,ip,limit)
     return cooperativeMagicExchange(self,ip,limit or 1.5)
+end
+function DigitalClock:_magicReadOperationQuery(ip,limit)
+    return cooperativeMagicQuery(self,ip,limit)
 end
 local function sendMagicPower(self,entry,want)
     if type(want)~="boolean" then return nil,"Estado inválido" end
@@ -1797,8 +1794,13 @@ function DigitalClock:_showMagicWizard(results,route)
     end
     local function dialog(title,rows)
         self:_closeMagicWizard();self:_cancelReturnTimer()
-        self.magic_wizard=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
-        UIManager:show(self.magic_wizard)
+        local widget
+        for _,row in ipairs(rows) do for _,button in ipairs(row) do
+            local callback=button.callback
+            button.callback=function() if self.magic_wizard==widget and self:_magicVisible() then callback() end end
+        end end
+        widget=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
+        self.magic_wizard=widget;UIManager:show(widget)
     end
     local step
     step=function(i)
@@ -1809,6 +1811,8 @@ function DigitalClock:_showMagicWizard(results,route)
             lines[#lines+1]='MAC obtido da rede quando disponível; não autenticado.'
             dialog(table.concat(lines,'\n'),{{{text='Cancelar',callback=finish},{text='Cadastrar todas',callback=function()
                 if not self:_magicVisible() or not self:_magicOnline() then finish();return end
+                self:_closeMagicWizard();self:_resetReturnTimer()
+                self:_startMagicOperation(function()
                 -- Revalidate the route and each selected endpoint before committing all three.
                 local current=magicSubnet()
                 if not current or current.iface~=route.iface or current.prefix~=route.prefix then
@@ -1816,13 +1820,21 @@ function DigitalClock:_showMagicWizard(results,route)
                 end
                 for j=1,3 do
                     local e=chosen[tostring(j)]
-                    local state=queryMagicState(e.ip,1.5)
+                    local state=self:_magicReadOperationQuery(e.ip,1.5)
                     local mac=magicARP(route)[e.ip]
-                    if not state or state.model~=0x33 or not magicMAC(e.mac) or not mac or e.mac~=mac then
+                    if not state or state.model~=0x33 or not magicMAC(e.mac) or not mac or e.mac~=mac or not magicPowerIdentity(e) then
                         finish();UIManager:show(InfoMessage:new{text='Dispositivo indisponível ou identidade alterada. Cadastro anterior preservado.'});return
                     end
                     e.mac=mac
                 end
+                -- Recheck all associations again after the last asynchronous read.
+                local final=magicSubnet()
+                if not final or final.iface~=route.iface or final.prefix~=route.prefix then
+                    finish();UIManager:show(InfoMessage:new{text="Rede alterada. Cadastro anterior preservado."});return
+                end
+                for j=1,3 do if not magicPowerIdentity(chosen[tostring(j)]) then
+                    finish();UIManager:show(InfoMessage:new{text="Identidade alterada. Cadastro anterior preservado."});return
+                end end
                 local clean=cleanMagicRegistry(chosen)
                 if not (clean['1'] and clean['2'] and clean['3']) then
                     finish();UIManager:show(InfoMessage:new{text='IP ou MAC duplicado. Cadastro anterior preservado.'});return
@@ -1832,8 +1844,10 @@ function DigitalClock:_showMagicWizard(results,route)
                     if self.persistence then pcall(self.persistence.saveSetting,self.persistence,'magic_registry_v1',old) end
                     finish();UIManager:show(InfoMessage:new{text='Falha ao salvar cadastro.'});return
                 end
-                self.magic_registry=clean
+                self.magic_registry=clean;self.scene=0;self:_invalidateMagicStates()
+                self.magic_status="Cadastro atualizado";self:_panelRedraw()
                 finish()
+                end)
             end}}})
             return
         end
