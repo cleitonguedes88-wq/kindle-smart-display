@@ -18,7 +18,6 @@ local Input = Device.input
 local InputContainer = require("ui/widget/container/inputcontainer")
 local InfoMessage = require("ui/widget/infomessage")
 local logger = require("logger")
-local Notification = require("ui/widget/notification")
 local PluginShare = require("pluginshare")
 local Screen = Device.screen
 local ffiUtil = require("ffi/util")
@@ -648,7 +647,7 @@ end
 function DigitalClock:_queueWeather(delay)
     if not self.autoRefreshWeather then return end
     UIManager:unschedule(self.autoRefreshWeather)
-    if self.panel_open and not self.return_suspended and self.preview.wifi then
+    if self.panel_open and not self.return_suspended and self.preview.wifi and not self.weather_pid then
         UIManager:scheduleIn(math.max(1,delay or 1),self.autoRefreshWeather)
     end
 end
@@ -2086,6 +2085,8 @@ local function decodeAlertPayload(payload)
 end
 
 function DigitalClock:_setupAlerts()
+    local session=self.refresh_session
+    local function active() return self.refresh_session==session and self.panel_open and not self.return_suspended end
     self.alert_items,self.alert_stamp,self.alert_failed={},nil,true
     self.alert_count=0
     local function done(success)
@@ -2094,7 +2095,7 @@ function DigitalClock:_setupAlerts()
         self:_queueAlerts(self.preview.eco and 1800 or 900)
     end
     self.pollAlerts=function()
-        if not self.alert_pid then return end
+        if not active() or not self.alert_pid then return end
         if ffiUtil.isSubProcessDone(self.alert_pid) then
             local ok,payload=pcall(ffiUtil.readAllFromFD,self.alert_fd)
             self.alert_pid,self.alert_fd=nil,nil
@@ -2108,7 +2109,7 @@ function DigitalClock:_setupAlerts()
         else self.alert_polls=self.alert_polls+1;UIManager:scheduleIn(1,self.pollAlerts) end
     end
     self.refreshAlerts=function()
-        if not self.panel_open or self.return_suspended or not self.preview.alerts or not self.preview.wifi or self.alert_pid then return end
+        if not active() or not self.preview.alerts or not self.preview.wifi or self.alert_pid then return end
         if self:_wifiState()==false or self:_wifiConnected()==false then
             self.alert_failed=true
             -- Only when explicitly offline. Keep normal connected cadence,
@@ -2143,6 +2144,8 @@ function DigitalClock:_showAlertDetails()
 end
 
 function DigitalClock:_setupWeather()
+    local session=self.refresh_session
+    local function active() return self.refresh_session==session and self.panel_open and not self.return_suspended end
     self.weather_last = nil
     self.weather_last_code = nil
     self:_restoreWeatherCache()
@@ -2152,7 +2155,7 @@ function DigitalClock:_setupWeather()
         self:_queueWeather(self.preview.eco and self:_weatherInterval() or WEATHER_RETRY)
     end
     self.pollWeather = function()
-        if not self.weather_pid then return end
+        if not active() or not self.weather_pid then return end
         if ffiUtil.isSubProcessDone(self.weather_pid) then
             local ok, text = pcall(ffiUtil.readAllFromFD, self.weather_fd)
             self.weather_pid, self.weather_fd = nil, nil
@@ -2180,7 +2183,7 @@ function DigitalClock:_setupWeather()
         end
     end
     self.autoRefreshWeather = function()
-        if self.weather_pid or not self.panel_open or self.return_suspended or not self.preview.wifi then return end
+        if not active() or self.weather_pid or not self.preview.wifi then return end
         if self:_wifiState()==false or self:_wifiConnected()==false then
             if (self.wifi_waits or 0)>0 then
                 self.wifi_waits = self.wifi_waits-1
@@ -2296,10 +2299,25 @@ function DigitalClock:_refreshClockStatus(now)
     end
 end
 function DigitalClock:setupAutoRefreshTime()
+    local session={}
+    self.refresh_session=session
+    local function active()
+        return self.refresh_session==session and self.panel_open and not self.return_suspended
+    end
+    local function schedule(delay,callback)
+        UIManager:unschedule(callback)
+        if active() then UIManager:scheduleIn(delay,callback) end
+    end
+    local function closeBatteryWarning()
+        local warning=self.bat_info_msg
+        self.bat_info_msg=nil
+        if warning then warning:onTapClose() end
+    end
     self:_setupWeather()
     self:_setupAlerts()
     -- Update changed individual digits on the next minute boundary.
     self.autoRefreshTime = function()
+        if not active() then return end
         logger.dbg("updating flip clock...", os.time())
         local time_string = os.date("%H%M")
         local changed,region=self:_updateClockDigits(time_string)
@@ -2322,60 +2340,53 @@ function DigitalClock:setupAutoRefreshTime()
         else
             self:_panelRedraw()
         end
-        UIManager:scheduleIn(61 - tonumber(os.date("%S")), self.autoRefreshTime)
+        schedule(61 - tonumber(os.date("%S")), self.autoRefreshTime)
     end
 
     self.autoRefreshDate = function()
+        if not active() then return end
         logger.dbg("updating date...")
         UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.date_dimen or self.dimen)
-        UIManager:scheduleIn(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
+        schedule(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
     end
 
     self.autoCheckBatteryLevel = function()
-        logger.dbg("checking battery level...")
-        if self.bat_info_msg then
-            self.bat_info_msg:onTapClose()
-        end
-
+        if not active() then return end
         if Device:hasBattery() then
-            local main_batt_lvl = self.powerd:getCapacity()
-            local is_charging
-            local batt_lvl
-
-            if Device:hasAuxBattery() and self.powerd:isAuxBatteryConnected() then
-                local aux_batt_lvl = self.powerd:getAuxCapacity()
-                is_charging = self.powerd:isAuxCharging()
-                batt_lvl = (main_batt_lvl + aux_batt_lvl) / 2
-            else
-                is_charging = self.powerd:isCharging()
-                batt_lvl = main_batt_lvl
+            local ok,batt_lvl,is_charging=pcall(function()
+                local main=self.powerd:getCapacity()
+                if Device:hasAuxBattery() and self.powerd:isAuxBatteryConnected() then
+                    return (main+self.powerd:getAuxCapacity())/2,self.powerd:isAuxCharging()
+                end
+                return main,self.powerd:isCharging()
+            end)
+            if ok and type(batt_lvl)=="number" and type(is_charging)=="boolean" then
+                if is_charging or batt_lvl>=20 then
+                    closeBatteryWarning()
+                    self.battery_low_warned=false
+                elseif not self.battery_low_warned then
+                    self.battery_low_warned=true
+                    self.bat_info_msg=InfoMessage:new{
+                        text=T("Please recharge your device. Battery level: %1%",batt_lvl)
+                    }
+                    UIManager:show(self.bat_info_msg)
+                end
             end
-
-            if is_charging then
-                logger.dbg("showing battery indicator")
-                local battery_indicator = Notification:new{
-                    text = "⚡" .. batt_lvl .. "%",
-                    face = Font:getFace("cfont", 20),
-                    timeout = BATTERY_CHECK_INTERVAL,
-                }
-                UIManager:show(battery_indicator)
-            end
-
-            if not is_charging and batt_lvl < 20 then
-                self.bat_info_msg = InfoMessage:new{
-                    text = T("Please recharge your device. Battery level: %1%", batt_lvl)
-                }
-                UIManager:show(self.bat_info_msg)
-            end
-
-            if self.panel_open then self:_panelRedraw() end
-            UIManager:scheduleIn(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
+            -- Charging is the normal desk-display state; no persistent overlay.
+            -- The existing header and settings retain battery information.
+            if self.page==1 and not self.settings_open then
+                self:_refreshClockStatus(os.time())
+            elseif self.settings_open then self:_panelRedraw() end
+            schedule(BATTERY_CHECK_INTERVAL,self.autoCheckBatteryLevel)
         end
     end
 
     -- Unschedule refresh functions when the clock closes or the device sleeps.
     self.onCloseWidget = function()
+        if self.refresh_session~=session then return end
+        self.refresh_session=nil
         self.panel_open = false
+        closeBatteryWarning();self.battery_low_warned=false
         self.covers_fullscreen=false
         self.visual_arc_cache=nil
         self:_clearPainterCache()
@@ -2393,7 +2404,9 @@ function DigitalClock:setupAutoRefreshTime()
         UIManager:unschedule(self.autoCheckBatteryLevel)
     end
     self.onSuspend = function()
+        if not active() then return end
         self.return_suspended = true
+        closeBatteryWarning();self.battery_low_warned=false
         self:_clearPainterCache()
         self.visual_arc_cache=nil
         self:_cancelMagicRefresh();self:_invalidateMagicStates()
@@ -2406,7 +2419,7 @@ function DigitalClock:setupAutoRefreshTime()
         UIManager:unschedule(self.autoCheckBatteryLevel)
     end
     self.onResume = function()
-        if not self.panel_open then return end
+        if self.refresh_session~=session or not self.panel_open or not self.return_suspended then return end
         self.return_suspended = false
         self:_resetReturnTimer()
         self.wifi_waits = 0
@@ -2420,14 +2433,13 @@ function DigitalClock:setupAutoRefreshTime()
     end
 
     -- Preserve the original minute, midnight and battery-check schedules.
-    UIManager:scheduleIn(61 - tonumber(os.date("%S")), self.autoRefreshTime)
-    UIManager:scheduleIn(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
-    UIManager:scheduleIn(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
+    schedule(61 - tonumber(os.date("%S")), self.autoRefreshTime)
+    schedule(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
+    schedule(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
 end
 
 function DigitalClock:onTapClose()
     if not self.panel_open then return end
-    self:_startAutoSuspend()
     UIManager:close(self)
     return true
 end
