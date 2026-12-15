@@ -577,6 +577,7 @@ function DigitalClock:showClock()
     self.visual_weather_text=WEATHER_CITY .. " | Consultando previsão..."
     self.visual_layout_key="1:false:"..tostring(self.night_active)
     self.visual_arc_cache=nil
+    self.visual_header_key,self.visual_weather_key=nil,nil
     local function visualRegion(y,h)
         local top=math.floor(y*self.dimen.h/758)
         return Geom:new{x=0,y=top,w=self.dimen.w,h=math.ceil((y+h)*self.dimen.h/758)-top}
@@ -2062,6 +2063,30 @@ function DigitalClock:_updateClockDigits(time_string)
     return count,Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0}
 end
 
+-- Track only states for which a physical refresh has been requested.
+function DigitalClock:_clockStatusKeys(now)
+    local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
+    local charge=ok and tonumber(capacity) and capacity.."%" or "—"
+    local connected=self:_wifiConnected()
+    local header=charge..":"..tostring(connected==true)
+    local stamp=self.forecast_stamp
+    local stale=not stamp or now-stamp>self:_weatherInterval()+WEATHER_RETRY
+    local note=tostring(stamp)..":"..tostring(stale or not self.preview.wifi or connected==false or (self.visual_weather_text or ""):find("(ant.)",1,true)~=nil)
+    return header,note
+end
+function DigitalClock:_refreshClockStatus(now)
+    local header,note=self:_clockStatusKeys(now)
+    if self.visual_header_key~=header then
+        local sx,sy=self.dimen.w/1024,self.dimen.h/758
+        local x0=math.floor(800*sx)
+        UIManager:setDirty(self,"ui",Geom:new{x=(self.dimen.x or 0)+x0,y=self.dimen.y or 0,w=self.dimen.w-x0,h=math.ceil(60*sy)})
+        self.visual_header_key=header
+    end
+    if self.visual_weather_key~=note then
+        UIManager:setDirty(self,"ui",self.weather_dimen)
+        self.visual_weather_key=note
+    end
+end
 function DigitalClock:setupAutoRefreshTime()
     self:_setupWeather()
     self:_setupAlerts()
@@ -2079,9 +2104,7 @@ function DigitalClock:setupAutoRefreshTime()
             self:_panelRedraw()
         elseif self.page==1 and not self.settings_open then
             if changed>0 then UIManager:setDirty(self,"ui",region) end
-            -- Keep the displayed connectivity and stale-weather notice current.
-            UIManager:setDirty(self,"ui",Geom:new{x=0,y=0,w=self.dimen.w,h=math.ceil(60*self.dimen.h/758)})
-            UIManager:setDirty(self,"ui",self.weather_dimen)
+            self:_refreshClockStatus(os.time())
         else
             self:_panelRedraw()
         end
@@ -2142,6 +2165,7 @@ function DigitalClock:setupAutoRefreshTime()
         self.covers_fullscreen=false
         self.visual_arc_cache=nil
         self.visual_layout_key=nil
+        self.visual_header_key,self.visual_weather_key=nil,nil
         self:_cancelMagicRefresh()
         self:_cancelMagicScan()
         self:_cancelReturnTimer()
@@ -2275,7 +2299,7 @@ end
 -- Compose only the visible portions of the seven opaque arcs over the
 -- already white display. Leftmost arc has priority, as in V1.6.0.
 -- Cache one screen size. Merge adjacent rows with identical physical bounds.
-local function compileClockArcs(w,h)
+local function compileClockArcs(w,h,include_white)
     local sx,sy=w/1024,h/758
     local runs,previous={},{}
     local ww,rr,y0,hh=342,165,100,440
@@ -2292,7 +2316,7 @@ local function compileClockArcs(w,h)
                 if b>a then
                     local left=math.max(a,covered)
                     covered=math.max(covered,b)
-                    if b>left and level<15 then
+                    if b>left and (level<15 or include_white) then
                         local prev=previous[i]
                         if prev and prev.x==left and prev.w==b-left and prev.level==level and prev.y+prev.h==top then
                             prev.h=bottom-prev.y
@@ -2544,7 +2568,8 @@ function DigitalClock:_paintDisplay(bb,x,y)
         -- Cache merged scanlines rather than recomputing 3080 rows on each repaint.
         local cache=self.visual_arc_cache
         if not cache or cache.w~=self.dimen.w or cache.h~=self.dimen.h then
-            cache={w=self.dimen.w,h=self.dimen.h,runs=compileClockArcs(self.dimen.w,self.dimen.h),palette={}}
+            local ok,color=pcall(function() return Blitbuffer.Color8(255) end)
+            cache={w=self.dimen.w,h=self.dimen.h,runs=compileClockArcs(self.dimen.w,self.dimen.h,not(ok and color)),palette={}}
             for k=11,15 do cache.palette[k]=panelGray(k) end
             self.visual_arc_cache=cache
         end
