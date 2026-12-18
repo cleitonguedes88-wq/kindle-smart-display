@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.7.2 (base V1.7.1; clock composition candidate).
+-- Kindle Smart Display — V1.7.3 (base V1.7.2; larger minimalist clock).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -575,7 +575,6 @@ function DigitalClock:showClock()
     self.last_digit_time=os.date("%H%M")
     self.visual_weather_text=WEATHER_CITY .. " | Consultando previsão..."
     self.visual_layout_key="1:false:"..tostring(self.night_active)
-    self.visual_arc_cache=nil
     self.visual_painter_cache=nil
     self.visual_partial_ticks=0
     self.visual_header_key,self.visual_weather_key=nil,nil
@@ -2285,7 +2284,7 @@ function DigitalClock:_resetReturnTimer()
 end
 
 -- Exact union of changed digit cards, using the approved 1024x758 grid.
-local CLOCK_CARD={x={56,270,546,760},y=226,w=207,h=306,r=42}
+local CLOCK_CARD={x={34,263,541,770},y=150,w=220,h=382,r=42,font=300}
 function DigitalClock:_updateClockDigits(time_string)
     local previous=self.last_digit_time
     self.last_digit_time=time_string
@@ -2437,7 +2436,6 @@ function DigitalClock:setupAutoRefreshTime()
         self.panel_open = false
         closeBatteryWarning();self.battery_low_warned=false
         self.covers_fullscreen=false
-        self.visual_arc_cache=nil
         self:_clearPainterCache()
         self.visual_partial_ticks=0
         self.visual_layout_key=nil
@@ -2457,7 +2455,6 @@ function DigitalClock:setupAutoRefreshTime()
         self.return_suspended = true
         closeBatteryWarning();self.battery_low_warned=false
         self:_clearPainterCache()
-        self.visual_arc_cache=nil
         self:_cancelMagicRefresh();self:_invalidateMagicStates()
         self:_cancelMagicScan()
         self:_cancelReturnTimer()
@@ -2574,66 +2571,6 @@ local function ksdFace(size,bold)
         if ok and face then return face,false end
     end
     return Font:getFace("cfont",size),bold or false
-end
--- The decorative arcs may not enter the clock's quiet zone, including the
--- colon and narrow card gaps. This is a negative-space clip, not an opaque
--- card fill: the original panel background shows through in both themes.
--- The outer corners use the exact same geometry as the existing card outlines.
-local function clockArcQuietSpan(y,sx)
-    local layout=CLOCK_CARD
-    local j=y-layout.y
-    if j<0 or j>=layout.h then return nil end
-    local r=layout.r
-    local dy=j<r and r-j-0.5 or j>=layout.h-r and j-(layout.h-r)+0.5 or 0
-    local inset=r-math.sqrt(math.max(0,r*r-dy*dy))
-    return math.floor((layout.x[1]+inset)*sx),
-        math.floor((layout.x[#layout.x]+layout.w-inset)*sx)
-end
-
--- Compose only the visible portions of the seven opaque arcs over the
--- already white display. Leftmost arc has priority, as in V1.6.0.
--- Cache one screen size. Merge adjacent rows with identical physical bounds.
--- Clip BEFORE caching so repaint and clock minute ticks need no extra masks.
-local function compileClockArcs(w,h,include_white)
-    local sx,sy=w/1024,h/758
-    local runs,previous={},{}
-    local ww,rr,y0,hh=342,165,100,440
-    for j=0,hh-1 do
-        local top,bottom=math.floor((y0+j)*sy),math.floor((y0+j+1)*sy)
-        if bottom>top then
-            local dy=j<rr and rr-j-0.5 or j>=hh-rr and j-(hh-rr)+0.5 or 0
-            local d=rr-math.sqrt(math.max(0,rr*rr-dy*dy))
-            local clear_left,clear_right=clockArcQuietSpan(y0+j,sx)
-            local covered=0
-            for i=1,7 do
-                local xx=58+(i-1)*100
-                local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
-                local a,b=math.floor((xx+d)*sx),math.floor((xx+d+(ww-2*d))*sx)
-                local left=math.max(a,covered)
-                if b>a then covered=math.max(covered,b) end
-                -- An arc row can yield at most two visible segments. Keep
-                -- independent vertical merge slots for either side.
-                for part=1,2 do
-                    local lo,hi=left,b
-                    if part==1 then
-                        if clear_left then hi=math.min(hi,clear_left) end
-                    elseif clear_right then lo=math.max(lo,clear_right)
-                    else hi=lo end
-                    local slot=(i-1)*2+part
-                    if b>a and hi>lo and (level<15 or include_white) then
-                        local prev=previous[slot]
-                        if prev and prev.x==lo and prev.w==hi-lo and prev.level==level and prev.y+prev.h==top then
-                            prev.h=bottom-prev.y
-                        else
-                            prev={x=lo,y=top,w=hi-lo,h=bottom-top,level=level}
-                            runs[#runs+1]=prev;previous[slot]=prev
-                        end
-                    else previous[slot]=nil end
-                end
-            end
-        end
-    end
-    return runs
 end
 -- Cache only small text layouts; bound retained objects regardless of uptime.
 local PAINTER_TEXT_LIMIT=32
@@ -2903,7 +2840,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.7.2",870,710,121,36,19,false,"right")
+        text("V1.7.3",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -2915,23 +2852,15 @@ function DigitalClock:_paintDisplay(bb,x,y)
         if percent then rect(878,28,27*math.max(0,math.min(100,percent))/100,12) end
         text(charge,920,12,71,43,24,false,"right")
         if self:_wifiConnected()~=true then rect(814,34,37,2) end
-        -- Cache merged scanlines rather than recomputing 3080 rows on each repaint.
-        local cache=self.visual_arc_cache
-        if not cache or cache.w~=self.dimen.w or cache.h~=self.dimen.h then
-            local ok,color=pcall(function() return Blitbuffer.Color8(255) end)
-            cache={w=self.dimen.w,h=self.dimen.h,runs=compileClockArcs(self.dimen.w,self.dimen.h,not(ok and color)),palette={}}
-            for k=11,15 do cache.palette[k]=panelGray(k) end
-            self.visual_arc_cache=cache
-        end
-        for _,run in ipairs(cache.runs) do
-            bb:paintRect(x+run.x,y+run.y,run.w,run.h,cache.palette[run.level] or white)
-        end
+        -- Same compact motif as the other pages; no background arcs.
+        motif()
         local hm=os.date("%H%M")
         for i,xx in ipairs(CLOCK_CARD.x) do
             outline(xx,CLOCK_CARD.y,CLOCK_CARD.w,CLOCK_CARD.h,CLOCK_CARD.r,3,black)
-            text(hm:sub(i,i),xx+5,228,197,300,252,true)
+            text(hm:sub(i,i),xx+5,CLOCK_CARD.y+3,CLOCK_CARD.w-10,CLOCK_CARD.h-6,CLOCK_CARD.font,true)
         end
-        dot(512,337,15,true);dot(512,408,15,true)
+        local mid=CLOCK_CARD.y+CLOCK_CARD.h/2
+        dot(512,mid-42,15,true);dot(512,mid+42,15,true)
         line(48,581,928)
         icon(iconFor(c[3],c[10]),80,606,82)
         text(unit(c[2],"°"),170,593,150,90,76,true)
