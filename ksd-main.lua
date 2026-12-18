@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.7.3 (base V1.7.2; larger minimalist clock).
+-- Kindle Smart Display — V1.7.4 (base V1.7.3; settled E-Ink refresh and themed controls).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -1749,6 +1749,43 @@ function DigitalClock:_controlMagicGroup(action)
     self:_startMagicOperation(function() self:_controlMagicGroupBody(action) end)
 end
 
+-- The secondary controls are a small modal within the existing custom painter.
+-- They use the same day/night palette and touch coordinates, without changing KOReader settings.
+local function magicControlLayout(rows)
+    local menu={x=132,w=760,title_h=66,row_h=68,pad=14,buttons={}}
+    menu.h=menu.title_h+#rows*menu.row_h+menu.pad
+    menu.y=math.floor((758-menu.h)/2)
+    for i,row in ipairs(rows) do
+        local bw=math.floor((menu.w-2*menu.pad-(#row-1)*10)/#row)
+        for j,button in ipairs(row) do
+            menu.buttons[#menu.buttons+1]={x=menu.x+menu.pad+(j-1)*(bw+10),
+                y=menu.y+menu.title_h+(i-1)*menu.row_h,w=bw,h=menu.row_h-8,
+                text=button.text,callback=button.callback}
+        end
+    end
+    return menu
+end
+function DigitalClock:_refreshMagicControls(menu)
+    if not self:_magicVisible() then return end
+    local sx,sy=self.dimen.w/1024,self.dimen.h/758
+    local x0,y0=math.floor(menu.x*sx),math.floor(menu.y*sy)
+    local x1,y1=math.ceil((menu.x+menu.w)*sx),math.ceil((menu.y+menu.h)*sy)
+    UIManager:setDirty(self,"flashui",Geom:new{x=(self.dimen.x or 0)+x0,
+        y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0})
+end
+function DigitalClock:_handleMagicControlsTap(x,y)
+    local menu=self.magic_controls
+    if not menu then return false end
+    if self.magic_wizard==menu and self:_magicVisible() and not self.magic_operation then
+        for _,b in ipairs(menu.buttons) do
+            if x>=b.x and x<b.x+b.w and y>=b.y and y<b.y+b.h then
+                b.callback();break
+            end
+        end
+    end
+    -- While open, underlying controls and outside taps are never dispatched.
+    return true
+end
 -- Secondary commands remain accessible without crowding the approved screen.
 function DigitalClock:_showMagicControls(index)
     if self.magic_operation or self.magic_wizard then return end
@@ -1756,7 +1793,6 @@ function DigitalClock:_showMagicControls(index)
         self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw();self:_refreshMagicAfterInteraction();return
     end
     self:_cancelMagicRead()
-    local ButtonDialog=require("ui/widget/buttondialog")
     local dialog
     local function close()
         if self.magic_wizard~=dialog then return false end
@@ -1783,9 +1819,10 @@ function DigitalClock:_showMagicControls(index)
     end
     rows[#rows+1]={{text="Fechar",callback=function() if close() then self:_refreshMagicAfterInteraction() end end}}
     self:_cancelReturnTimer()
-    dialog=ButtonDialog:new{title=index and self.lights[index].name or "Dispositivos · opções",
-        buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
-    self.magic_wizard=dialog;UIManager:show(dialog)
+    dialog=magicControlLayout(rows)
+    dialog.title=index and self.lights[index].name or "Dispositivos · opções"
+    self.magic_controls=dialog;self.magic_wizard=dialog
+    self:_refreshMagicControls(dialog)
 end
 
 function DigitalClock:_showMagicSceneDialog(index)
@@ -1821,7 +1858,11 @@ end
 
 function DigitalClock:_closeMagicWizard()
     if self.magic_wizard then
-        local dialog=self.magic_wizard;self.magic_wizard=nil;UIManager:close(dialog)
+        local dialog=self.magic_wizard;self.magic_wizard=nil
+        if self.magic_controls==dialog then
+            self.magic_controls=nil
+            self:_refreshMagicControls(dialog)
+        else UIManager:close(dialog) end
     end
 end
 function DigitalClock:_cancelMagicTCPScan()
@@ -2433,6 +2474,7 @@ function DigitalClock:setupAutoRefreshTime()
     self.onCloseWidget = function()
         if self.refresh_session~=session then return end
         self.refresh_session=nil
+        self:_cancelPanelCleanup()
         self.panel_open = false
         closeBatteryWarning();self.battery_low_warned=false
         self.covers_fullscreen=false
@@ -2452,6 +2494,7 @@ function DigitalClock:setupAutoRefreshTime()
     end
     self.onSuspend = function()
         if not active() then return end
+        self:_cancelPanelCleanup()
         self.return_suspended = true
         closeBatteryWarning();self.battery_low_warned=false
         self:_clearPainterCache()
@@ -2733,7 +2776,7 @@ function DigitalClock:_redrawMagicReadings(changed,status_mode,scene_changed)
     local d=MAGIC_LAYOUT.device
     if #changed>0 then
         local first,last=changed[1],changed[#changed]
-        dirty("ui",d.x,d.y+(first-1)*d.step,d.w,(last-first)*d.step+d.h)
+        dirty(status_mode=="flashui" and "flashui" or "ui",d.x,d.y+(first-1)*d.step,d.w,(last-first)*d.step+d.h)
     end
     if scene_changed then dirty("ui",540,450,452,157) end
     if status_mode then dirty(status_mode,496,655,499,44) end
@@ -2840,7 +2883,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.7.3",870,710,121,36,19,false,"right")
+        text("V1.7.4",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -2983,26 +3026,70 @@ function DigitalClock:_paintDisplay(bb,x,y)
     line(34,703,957);dots()
 end
 
+function DigitalClock:_paintMagicControls(bb,x,y)
+    local menu=self.magic_controls
+    if not menu or self.magic_wizard~=menu or not self:_magicVisible() then return end
+    local _,_,text,_,_,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h,self.visual_painter_cache)
+    local white,black=Blitbuffer.COLOR_WHITE,Blitbuffer.COLOR_BLACK
+    local pale,edge=panelGray(14),panelGray(11)
+    roundfill(menu.x,menu.y,menu.w,menu.h,24,white)
+    outline(menu.x,menu.y,menu.w,menu.h,24,2,black)
+    text(menu.title,menu.x+menu.pad+8,menu.y+4,menu.w-2*menu.pad-16,menu.title_h-8,35,true,"left")
+    for _,b in ipairs(menu.buttons) do
+        roundfill(b.x,b.y,b.w,b.h,14,pale)
+        outline(b.x,b.y,b.w,b.h,14,1,edge)
+        text(b.text,b.x+10,b.y+2,b.w-20,b.h-4,28,true)
+    end
+end
+
 -- Invert only this widget after painting its complete normal layout.
 -- Do not toggle Screen night mode or alter KOReader's reader preferences.
 function DigitalClock:paintTo(bb,x,y)
     if not self.panel_open or not self[1] then return end
     self:_paintDisplay(bb,x,y)
+    if self.magic_controls then self:_paintMagicControls(bb,x,y) end
     if self.night_active then
         bb:invertRect(x,y,self.dimen.w,self.dimen.h)
     end
 end
 
+-- One high-fidelity cleanup after the last layout change. Rapid swipes coalesce;
+-- ordinary digit, weather and light-state updates do not schedule a full-screen flash.
+function DigitalClock:_cancelPanelCleanup()
+    if self.visual_cleanup then
+        UIManager:unschedule(self.visual_cleanup)
+        self.visual_cleanup=nil
+    end
+end
+function DigitalClock:_schedulePanelCleanup(key)
+    self:_cancelPanelCleanup()
+    local callback
+    callback=function()
+        if self.visual_cleanup~=callback then return end
+        self.visual_cleanup=nil
+        if not self.panel_open or self.return_suspended or self.visual_layout_key~=key then return end
+        self.visual_partial_ticks=0
+        UIManager:setDirty(self,"full")
+    end
+    self.visual_cleanup=callback
+    UIManager:scheduleIn(0.8,callback)
+end
 function DigitalClock:_panelRedraw(force_full)
-    if not self.panel_open then return end
+    if not self.panel_open or self.return_suspended then return end
     local key=tostring(self.page)..":"..tostring(self.settings_open)..":"..tostring(self.night_active)
-    local full=force_full or self.visual_layout_key~=key
+    local changed=self.visual_layout_key~=key
     self.visual_layout_key=key
-    if full then self.visual_partial_ticks=0 end
-    UIManager:setDirty(self,full and "full" or "ui",self.dimen)
+    if force_full then
+        self:_cancelPanelCleanup();self.visual_partial_ticks=0
+        UIManager:setDirty(self,"full")
+    else
+        UIManager:setDirty(self,"ui",self.dimen)
+        if changed then self.visual_partial_ticks=0;self:_schedulePanelCleanup(key) end
+    end
 end
 function DigitalClock:onPanelSwipe(_,ges)
     if not self.panel_open then return end
+    if self.magic_controls then return true end
     local was_visible=self:_magicVisible()
     ges=ges or _;local dir=ges and ges.direction
     if dir=="south" then self.settings_open=true
@@ -3017,6 +3104,7 @@ function DigitalClock:onPanelSwipe(_,ges)
     self:_panelRedraw();return true
 end
 function DigitalClock:onPanelHold()
+    if self.magic_controls then return true end
     if self.panel_open then return self:onTapClose() end
 end
 function DigitalClock:onPanelTap(_,ges)
@@ -3024,6 +3112,7 @@ function DigitalClock:onPanelTap(_,ges)
     ges=ges or _;if not ges or not ges.pos then return true end
     local x=(ges.pos.x-(self.dimen.x or 0))*1024/self.dimen.w
     local y=(ges.pos.y-(self.dimen.y or 0))*758/self.dimen.h
+    if self:_handleMagicControlsTap(x,y) then return true end
     local function inside(a,b,w,h) return x>=a and x<a+w and y>=b and y<b+h end
     local was_visible=self:_magicVisible()
     if self.settings_open then
