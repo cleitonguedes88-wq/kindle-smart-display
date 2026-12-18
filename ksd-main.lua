@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.7.4 (base V1.7.3; settled E-Ink refresh and themed controls).
+-- Kindle Smart Display — V1.8.0 (base V1.7.4; intelligent frontlight).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -398,9 +398,7 @@ local function solarMinutes(now)
     return math.floor(noon - 4*angle + 0.5), math.floor(noon + 4*angle + 0.5)
 end
 
-function DigitalClock:_updateNightTheme(now)
-    now = now or os.date("*t")
-    local mode = self.preview.night_mode
+function DigitalClock:_solarTimes(now)
     -- The existing solar formula depends on calendar day and fixed coordinates.
     -- Per-instance cache: no persistent writes, no change to the formula.
     if self.solar_cache_year ~= now.year or self.solar_cache_day ~= now.yday
@@ -408,7 +406,13 @@ function DigitalClock:_updateNightTheme(now)
         self.solar_rise, self.solar_set = solarMinutes(now)
         self.solar_cache_year, self.solar_cache_day = now.year, now.yday
     end
-    local rise, set = self.solar_rise, self.solar_set
+    return self.solar_rise, self.solar_set
+end
+
+function DigitalClock:_updateNightTheme(now)
+    now = now or os.date("*t")
+    local mode = self.preview.night_mode
+    local rise, set = self:_solarTimes(now)
     local minute = now.hour*60 + now.min
     local dark = mode == "night" or (mode == "auto" and (minute < rise or minute >= set))
     local changed = self.night_active ~= dark
@@ -419,7 +423,7 @@ end
 
 local function defaultPreferences()
     return {wifi=true, night=true, eco=true, auto=true, startup=true, alerts=true,
-        brightness=30, timeout=60, interval=30, night_mode="auto"}
+        brightness=30, brightness_auto=true, timeout=60, interval=30, night_mode="auto"}
 end
 
 function DigitalClock:_loadPanelPreferences()
@@ -520,6 +524,155 @@ function DigitalClock:_applyFrontlight(percent)
     return ok
 end
 
+-- Frontlight rules are independent from the display theme and LED controllers.
+-- Use the existing local solar calculation, existing weather cache and minute tick.
+local LIGHT_EVENING=21*60
+local LIGHT_TWILIGHT=90
+local LIGHT_LOW,LIGHT_HIGH=10,30
+local LIGHT_WEATHER_MAX_AGE=60*60
+local LIGHT_IDLE=30
+
+local function lightNight(now,rise)
+    local minute=now.hour*60+now.min
+    return minute>=LIGHT_EVENING or minute<rise
+end
+
+local function lightOvercast(code)
+    -- WMO: overcast, fog, drizzle, rain, snow and thunderstorm.
+    -- Partly cloudy (1/2) alone does not trigger the boost.
+    return code==3 or code==45 or code==48
+        or (code and ((code>=51 and code<=57) or (code>=61 and code<=67)
+        or (code>=71 and code<=77) or (code>=80 and code<=86)
+        or (code>=95 and code<=99)))
+end
+
+function DigitalClock:_lightCloudy(epoch)
+    local stamp=self.forecast_stamp
+    local code=tonumber(self.forecast and self.forecast.current and self.forecast.current[3])
+    if not stamp or epoch<stamp or epoch-stamp>LIGHT_WEATHER_MAX_AGE or not code then
+        self.light_cloud_stamp,self.light_cloudy,self.light_clear_count=nil,false,0
+        return false
+    end
+    -- A dark report acts immediately. Two distinct fresh non-dark observations
+    -- are required to lower the light again before sunset.
+    if self.light_cloud_stamp~=stamp then
+        self.light_cloud_stamp=stamp
+        if lightOvercast(code) then
+            self.light_cloudy,self.light_clear_count=true,0
+        else
+            self.light_clear_count=(self.light_clear_count or 0)+1
+            if self.light_clear_count>=2 then self.light_cloudy=false end
+        end
+    end
+    return self.light_cloudy==true
+end
+
+function DigitalClock:_autoLightTarget(now,epoch)
+    local rise,set=self:_solarTimes(now)
+    local minute=now.hour*60+now.min
+    local cloudy=self:_lightCloudy(epoch)
+    if lightNight(now,rise) then
+        return self.light_boost and LIGHT_HIGH or LIGHT_LOW
+    end
+    if minute>=set then return LIGHT_HIGH end
+    if minute>=set-LIGHT_TWILIGHT and cloudy then return LIGHT_HIGH end
+    return LIGHT_LOW
+end
+
+function DigitalClock:_cancelLightBoost()
+    if self.light_boost then UIManager:unschedule(self.light_boost);self.light_boost=nil end
+end
+
+function DigitalClock:_cancelLightRamp()
+    if self.light_ramp then UIManager:unschedule(self.light_ramp);self.light_ramp=nil end
+    self.light_target=nil
+end
+
+function DigitalClock:_cancelAutoLight()
+    self:_cancelLightBoost()
+    self:_cancelLightRamp()
+end
+
+function DigitalClock:_lightActive()
+    return self.panel_open and not self.return_suspended and self.preview and self.preview.brightness_auto
+end
+
+function DigitalClock:_refreshLightSetting()
+    -- The frontlight itself needs no E-Ink refresh. Only the visible slider
+    -- and requested percentage need updating at the end of the transition.
+    if not self.panel_open or self.return_suspended or not self.settings_open then return end
+    local sx,sy=self.dimen.w/1024,self.dimen.h/758
+    local x0,y0=math.floor(34*sx),math.floor(518*sy)
+    local x1,y1=math.ceil(991*sx),math.ceil(606*sy)
+    UIManager:setDirty(self,"ui",Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0})
+end
+
+function DigitalClock:_setLightPercent(percent)
+    if self:_applyFrontlight(percent) then
+        self.frontlight_percent=percent
+        return true
+    end
+    return false
+end
+
+function DigitalClock:_setAutoLightTarget(target)
+    if not self:_lightActive() then return end
+    if self.light_ramp and self.light_target==target then return end
+    self:_cancelLightRamp()
+    if self.frontlight_percent==target then return end
+    -- First application after opening/resuming is immediate; normal transitions
+    -- use at most one 5-point step per 0.2s, with no persistent writes.
+    if self.frontlight_percent==nil then
+        self:_setLightPercent(target)
+        self:_refreshLightSetting()
+        return
+    end
+    self.light_target=target
+    local callback
+    callback=function()
+        if self.light_ramp~=callback then return end
+        if not self:_lightActive() then self:_cancelLightRamp();return end
+        local current=self.frontlight_percent
+        local next_value=current<target and math.min(current+5,target) or math.max(current-5,target)
+        local applied=self:_setLightPercent(next_value)
+        if not applied then self.frontlight_percent=nil end
+        if not applied or next_value==target then
+            self:_cancelLightRamp()
+            self:_refreshLightSetting()
+        else
+            UIManager:scheduleIn(0.2,callback)
+        end
+    end
+    self.light_ramp=callback
+    callback()
+end
+
+function DigitalClock:_syncAutoLight(now,epoch)
+    if not self:_lightActive() then return end
+    now=now or os.date("*t")
+    epoch=epoch or os.time()
+    local rise=self:_solarTimes(now)
+    if not lightNight(now,rise) then self:_cancelLightBoost() end
+    self:_setAutoLightTarget(self:_autoLightTarget(now,epoch))
+end
+
+function DigitalClock:_brightnessActivity()
+    if not self:_lightActive() then return end
+    local now=os.date("*t")
+    local rise=self:_solarTimes(now)
+    if not lightNight(now,rise) then return end
+    self:_cancelLightBoost()
+    local callback
+    callback=function()
+        if self.light_boost~=callback then return end
+        self.light_boost=nil
+        self:_syncAutoLight()
+    end
+    self.light_boost=callback
+    UIManager:scheduleIn(LIGHT_IDLE,callback)
+    self:_syncAutoLight(now)
+end
+
 function DigitalClock:_restoreWeatherCache()
     if not self.persistence then return end
     local ok,cached=pcall(self.persistence.readSetting,self.persistence,"weather_cache")
@@ -585,7 +738,10 @@ function DigitalClock:showClock()
     self.weather_dimen=visualRegion(568,144)
     self.date_dimen=visualRegion(568,144)
     self.powerd = Device:getPowerDevice()
-    self:_applyFrontlight(self.preview.brightness)
+    self:_cancelAutoLight()
+    self.frontlight_percent=nil
+    self.light_cloud_stamp,self.light_cloudy,self.light_clear_count=nil,false,0
+    if not self.preview.brightness_auto then self:_setLightPercent(self.preview.brightness) end
 
     UIManager:show(self, "full")
     self:_pauseAutoSuspend()
@@ -2258,6 +2414,7 @@ function DigitalClock:_setupWeather()
                 self.weather_last = label
                 self.weather_last_code = tonumber(code)
                 self:_setWeatherText(label, self.weather_last_code)
+                self:_syncAutoLight()
                 self:_savePanelSettings("weather_cache", {payload=text, stamp=self.forecast_stamp or os.time()})
                 self:_queueWeather(self:_weatherInterval())
             else
@@ -2403,11 +2560,13 @@ function DigitalClock:setupAutoRefreshTime()
         if warning then warning:onTapClose() end
     end
     self:_setupWeather()
+    self:_syncAutoLight()
     self:_setupAlerts()
     -- Update changed individual digits on the next minute boundary.
     self.autoRefreshTime = function()
         if not active() then return end
         logger.dbg("updating flip clock...", os.time())
+        self:_syncAutoLight()
         local time_string = os.date("%H%M")
         local changed,region=self:_updateClockDigits(time_string)
         local alert_key = table.concat((function()
@@ -2474,6 +2633,7 @@ function DigitalClock:setupAutoRefreshTime()
     self.onCloseWidget = function()
         if self.refresh_session~=session then return end
         self.refresh_session=nil
+        self:_cancelAutoLight()
         self:_cancelPanelCleanup()
         self.panel_open = false
         closeBatteryWarning();self.battery_low_warned=false
@@ -2494,6 +2654,7 @@ function DigitalClock:setupAutoRefreshTime()
     end
     self.onSuspend = function()
         if not active() then return end
+        self:_cancelAutoLight()
         self:_cancelPanelCleanup()
         self.return_suspended = true
         closeBatteryWarning();self.battery_low_warned=false
@@ -2510,6 +2671,8 @@ function DigitalClock:setupAutoRefreshTime()
     self.onResume = function()
         if self.refresh_session~=session or not self.panel_open or not self.return_suspended then return end
         self.return_suspended = false
+        self.frontlight_percent=nil
+        if not self.preview.brightness_auto then self:_setLightPercent(self.preview.brightness) end
         self:_resetReturnTimer()
         self.wifi_waits = 0
         self:_queueWeather(self:_weatherDelay())
@@ -2748,7 +2911,7 @@ end
 local SETTINGS_LAYOUT={
     mode={x=34,y=190,w=306,h=77,step=322,values={"day","night","auto"}},
     toggle={x=34,y=289,w=469,h=67,stepx=488,stepy=77,
-        keys={"wifi","eco","auto","startup","alerts"}},
+        keys={"wifi","eco","auto","startup","alerts","brightness_auto"}},
     minus={x=34,y=560,w=46,h=46},plus={x=944,y=560,w=46,h=46},
     slider={x=103,y=560,w=818,h=46},
     timeout={x=34,y=620,w=469,h=62},interval={x=522,y=620,w=469,h=62},
@@ -2841,8 +3004,8 @@ function DigitalClock:_paintDisplay(bb,x,y)
             icon(icons[i],xx+22,m.y+22,32)
             text(names[i],xx+75,m.y,m.w-88,m.h,28,true,"left")
         end
-        names={"Wi-Fi","Economia de energia","Retorno automático","Inicialização automática","Alertas do clima"}
-        icons={"wifi","leaf","clock","power","alert"}
+        names={"Wi-Fi","Economia de energia","Retorno automático","Inicialização automática","Alertas do clima","Brilho automático"}
+        icons={"wifi","leaf","clock","power","alert","sun"}
         for i,k in ipairs(SETTINGS_LAYOUT.toggle.keys) do
             local xx,yy,ww,hh=settingsToggleRect(i)
             local on=self.preview[k];local status=on and "Ativado" or "Desativado"
@@ -2862,14 +3025,21 @@ function DigitalClock:_paintDisplay(bb,x,y)
             roundfill(xx+ww-(on and 43 or 72),yy+23,21,21,11,white)
         end
         local minus,plus,sl=SETTINGS_LAYOUT.minus,SETTINGS_LAYOUT.plus,SETTINGS_LAYOUT.slider
-        text("Iluminação da tela",34,518,700,38,26,true,"left")
-        text(self.preview.brightness.."%",855,518,136,38,26,true,"right")
+        local automatic=self.preview.brightness_auto
+        -- Automatic mode reports the last successfully applied request.
+        local level=self.preview.brightness
+        if automatic then level=self.frontlight_percent end
+        text("Iluminação da tela",34,518,435,38,26,true,"left")
+        if automatic then text("Automático",490,518,330,38,21,false,"left") end
+        text(level~=nil and (level.."%") or "—",855,518,136,38,26,true,"right")
         for i,b in ipairs({minus,plus}) do
-            frame(b.x,b.y,b.w,b.h,12);text(i==1 and "−" or "+",b.x,b.y,b.w,b.h,30,true)
+            if automatic then card(b.x,b.y,b.w,b.h,12,pale)
+            else frame(b.x,b.y,b.w,b.h,12) end
+            text(i==1 and "−" or "+",b.x,b.y,b.w,b.h,30,true)
         end
         roundfill(sl.x,sl.y+19,sl.w,8,4,panelGray(12))
-        if self.preview.brightness>0 then roundfill(sl.x,sl.y+19,sl.w*self.preview.brightness/100,8,4,black) end
-        dot(sl.x+sl.w*self.preview.brightness/100,sl.y+23,10,true)
+        if level and level>0 then roundfill(sl.x,sl.y+19,sl.w*level/100,8,4,automatic and panelGray(7) or black) end
+        if level then dot(sl.x+sl.w*level/100,sl.y+23,10,true) end
         local secs=self.preview.timeout
         local label=secs==30 and "30 segundos" or secs==60 and "1 minuto" or (secs/60).." minutos"
         for _,v in ipairs({{SETTINGS_LAYOUT.timeout,"Retorno ao relógio",label},{SETTINGS_LAYOUT.interval,"Atualização do clima",self.preview.interval.." minutos"}}) do
@@ -2883,7 +3053,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.7.4",870,710,121,36,19,false,"right")
+        text("V1.8.0",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -3089,6 +3259,7 @@ function DigitalClock:_panelRedraw(force_full)
 end
 function DigitalClock:onPanelSwipe(_,ges)
     if not self.panel_open then return end
+    if self.preview and self.preview.brightness_auto then self:_brightnessActivity() end
     if self.magic_controls then return true end
     local was_visible=self:_magicVisible()
     ges=ges or _;local dir=ges and ges.direction
@@ -3104,12 +3275,14 @@ function DigitalClock:onPanelSwipe(_,ges)
     self:_panelRedraw();return true
 end
 function DigitalClock:onPanelHold()
+    if self.preview and self.preview.brightness_auto then self:_brightnessActivity() end
     if self.magic_controls then return true end
     if self.panel_open then return self:onTapClose() end
 end
 function DigitalClock:onPanelTap(_,ges)
     if not self.panel_open then return end
     ges=ges or _;if not ges or not ges.pos then return true end
+    if self.preview and self.preview.brightness_auto then self:_brightnessActivity() end
     local x=(ges.pos.x-(self.dimen.x or 0))*1024/self.dimen.w
     local y=(ges.pos.y-(self.dimen.y or 0))*758/self.dimen.h
     if self:_handleMagicControlsTap(x,y) then return true end
@@ -3189,15 +3362,28 @@ function DigitalClock:onPanelTap(_,ges)
         end
         local function hit(b) return inside(b.x,b.y,b.w,b.h) end
         local sl=SETTINGS_LAYOUT.slider
-        if hit(SETTINGS_LAYOUT.minus) then self.preview.brightness=math.max(0,self.preview.brightness-10)
-        elseif hit(SETTINGS_LAYOUT.plus) then self.preview.brightness=math.min(100,self.preview.brightness+10)
-        elseif hit(sl) then self.preview.brightness=math.floor((x-sl.x)/sl.w*20+0.5)*5
+        if hit(SETTINGS_LAYOUT.minus) then
+            if not self.preview.brightness_auto then self.preview.brightness=math.max(0,self.preview.brightness-10) end
+        elseif hit(SETTINGS_LAYOUT.plus) then
+            if not self.preview.brightness_auto then self.preview.brightness=math.min(100,self.preview.brightness+10) end
+        elseif hit(sl) then
+            if not self.preview.brightness_auto then self.preview.brightness=math.floor((x-sl.x)/sl.w*20+0.5)*5 end
         elseif hit(SETTINGS_LAYOUT.timeout) then local a={[30]=60,[60]=120,[120]=300,[300]=30};self.preview.timeout=a[self.preview.timeout]
         elseif hit(SETTINGS_LAYOUT.interval) then local a={[15]=30,[30]=60,[60]=15};self.preview.interval=a[self.preview.interval]
         elseif inside(440,699,144,59) then self.settings_open=false end
-        if self.preview.brightness ~= before.brightness then
-            if not self:_applyFrontlight(self.preview.brightness) then
-                self.preview.brightness = before.brightness
+        if self.preview.brightness_auto~=before.brightness_auto then
+            self:_cancelAutoLight()
+            if self.preview.brightness_auto then
+                self:_syncAutoLight()
+            elseif not self:_setLightPercent(self.preview.brightness) then
+                self.preview.brightness_auto=before.brightness_auto
+                self.frontlight_percent=nil -- reported hardware state may be uncertain
+                self:_syncAutoLight()
+                UIManager:show(InfoMessage:new{text="Não foi possível ajustar a iluminação frontal.", timeout=3})
+            end
+        elseif not self.preview.brightness_auto and self.preview.brightness~=before.brightness then
+            if not self:_setLightPercent(self.preview.brightness) then
+                self.preview.brightness=before.brightness
                 UIManager:show(InfoMessage:new{text="Não foi possível ajustar a iluminação frontal.", timeout=3})
             end
         end
