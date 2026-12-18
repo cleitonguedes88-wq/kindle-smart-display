@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.6.0 (base V1.5.0).
+-- Kindle Smart Display — V1.7.0 (base V1.6.0; performance candidate).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -6,7 +6,6 @@
 
 local _ = require("gettext")
 local Blitbuffer = require("ffi/blitbuffer")
-local CenterContainer = require("ui/widget/container/centercontainer")
 local Device = require("device")
 local DataStorage = require("datastorage")
 local LuaSettings = require("luasettings")
@@ -15,15 +14,10 @@ local Font = require("ui/font")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
-local HorizontalGroup = require("ui/widget/horizontalgroup")
-local HorizontalSpan = require("ui/widget/horizontalspan")
 local Input = Device.input
 local InputContainer = require("ui/widget/container/inputcontainer")
 local InfoMessage = require("ui/widget/infomessage")
-local LineWidget = require("ui/widget/linewidget")
 local logger = require("logger")
-local Notification = require("ui/widget/notification")
-local OverlapGroup = require("ui/widget/overlapgroup")
 local PluginShare = require("pluginshare")
 local Screen = Device.screen
 local ffiUtil = require("ffi/util")
@@ -31,8 +25,6 @@ local T = ffiUtil.template
 local TextWidget = require("ui/widget/textwidget")
 local Widget = require("ui/widget/widget")
 local UIManager = require("ui/uimanager")
-local VerticalGroup = require("ui/widget/verticalgroup")
-local VerticalSpan = require("ui/widget/verticalspan")
 
 local BATTERY_CHECK_INTERVAL = 2 * 3600 -- 2 hours
 
@@ -134,48 +126,6 @@ local function holidayName(now)
     local n = h+l-7*m+114
     local friday = os.date("*t", os.time{year=y, month=f(n/31), day=n%31+1-2, hour=12})
     if now.month == friday.month and now.day == friday.day then return "Paixão de Cristo" end
-end
-
--- Paint both bands with the same fixed icon and separator columns.
--- Center each text line inside the shared text column, independently of its length.
-local InfoBand = Widget:extend{}
-function InfoBand:setText(text)
-    local first, second = text:match("^([^\n]*)\n(.*)$")
-    self.text_widget:setText(first or text)
-    self.has_second = second ~= nil and second ~= ""
-    self.second_widget:setText(self.has_second and second or " ")
-end
-
-function InfoBand:paintTo(bb, x, y)
-    local ts = self.text_widget:getSize()
-    local bs = self.has_second and self.second_widget:getSize() or {w=0,h=0}
-    local line_gap = self.has_second and self.line_gap or 0
-    local text_width = self.text_column_width
-    local text_height = ts.h + line_gap + bs.h
-    local sz, gap = self.icon_size, self.gap
-    local stroke = math.max(1, math.floor(sz/20))
-    local total = sz + gap*2 + stroke + text_width
-    local left = x + math.floor((self.dimen.w-total)/2)
-    local top = y + math.floor((self.dimen.h-sz)/2)
-    bb:paintRect(x, y, self.dimen.w, self.dimen.h, Blitbuffer.COLOR_WHITE)
-    local rows = ICONS[self.icon] or ICONS.unknown
-    for i=1,#rows,3 do
-        local x0 = math.floor(rows[i]*sz/32)
-        local x1 = math.floor((rows[i]+rows[i+2])*sz/32)
-        local y0 = math.floor(rows[i+1]*sz/32)
-        local y1 = math.floor((rows[i+1]+1)*sz/32)
-        if x1>x0 and y1>y0 then
-            bb:paintRect(left+x0,top+y0,x1-x0,y1-y0,Blitbuffer.COLOR_BLACK)
-        end
-    end
-    local separator_height = math.max(sz, text_height)
-    bb:paintRect(left+sz+gap,y+math.floor((self.dimen.h-separator_height)/2),stroke,separator_height,Blitbuffer.COLOR_BLACK)
-    local text_left = left+sz+gap*2+stroke
-    local text_top = y+math.floor((self.dimen.h-text_height)/2)
-    self.text_widget:paintTo(bb,text_left+math.floor((text_width-ts.w)/2),text_top)
-    if self.has_second then
-        self.second_widget:paintTo(bb,text_left+math.floor((text_width-bs.w)/2),text_top+ts.h+line_gap)
-    end
 end
 
 -- Executed only in a child process, not in the clock's UI loop.
@@ -431,56 +381,6 @@ function DigitalClock:addToMainMenu(menu_items)
     }
 end
 
--- Build one white flip-clock card with a black frame and a split line.
-local function makeFlipCard(digit, card_width, card_height, font_size)
-    local digit_widget = TextWidget:new{
-        text = digit,
-        face = Font:getFace("cfont", font_size),
-        bold = true,
-        fgcolor = Blitbuffer.COLOR_BLACK,
-        padding = 0,
-    }
-
-    -- FrameContainer adds bordersize on both sides when computing its
-    -- layout size. Leave exactly that much room so the measured card size
-    -- matches the visible card size in HorizontalGroup.
-    local border_size = math.max(3, math.floor(card_width * 0.018))
-    local inner_width = card_width - (2 * border_size)
-    local inner_height = card_height - (2 * border_size)
-    local seam_height = 2
-
-    local card_contents = OverlapGroup:new{
-        dimen = Geom:new{ w = inner_width, h = inner_height },
-        CenterContainer:new{
-            dimen = Geom:new{ w = inner_width, h = inner_height },
-            digit_widget,
-        },
-        LineWidget:new{
-            dimen = Geom:new{ w = inner_width, h = seam_height },
-            background = Blitbuffer.COLOR_BLACK,
-            overlap_offset = { 0, math.floor((inner_height - seam_height) / 2) },
-        },
-    }
-
-    local card = FrameContainer:new{
-        width = card_width,
-        height = card_height,
-        margin = 0,
-        bordersize = border_size,
-        radius = math.floor(card_width * 0.15),
-        padding = 0,
-        color = Blitbuffer.COLOR_BLACK,
-        background = Blitbuffer.COLOR_WHITE,
-        card_contents,
-    }
-
-    return card, digit_widget
-end
-
--- Persistent preferences are stored separately from the plugin source.
--- Approximate sunrise/sunset (NOAA fractional-year equations, zenith 90.833).
--- São Paulo civil time is UTC-3; use the displayed local calendar and clock.
--- No network request or system-wide theme change is needed.
 local function solarMinutes(now)
     local year = now.year
     local days = (year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)) and 366 or 365
@@ -641,7 +541,6 @@ function DigitalClock:showClock()
     -- Refresh dimensions every time the clock opens. The orientation may
     -- have changed after the plugin module was first loaded.
     self.dimen = Screen:getSize()
-    local screen_width = self.dimen.w
     if self.panel_open then return end
     if self.dimen.w <= self.dimen.h then
         UIManager:show(InfoMessage:new{text="Selecione a orientação horizontal do KOReader antes de abrir o painel."})
@@ -659,8 +558,6 @@ function DigitalClock:showClock()
     self:_loadMagicScenes()
     self:_updateNightTheme()
     self.forecast, self.forecast_stamp = nil, nil
-    -- Reserve a narrow footer for the four page dots; preserve the clock card dimensions.
-    local screen_height = self.dimen.h - math.floor(self.dimen.h*0.055)
     if Device:isTouchDevice() then
         self.ges_events.TapClose = nil
         for name, gesture in pairs({PanelTap="tap", PanelSwipe="swipe", PanelHold="hold"}) do
@@ -668,153 +565,25 @@ function DigitalClock:showClock()
         end
     end
 
-    -- Card dimensions scale with the active screen orientation. The four
-    -- cards plus the colon are kept within the width of the Paperwhite 2.
-    local card_width = math.floor(math.min(screen_width * 0.215, 250))
-    local card_height = math.floor(math.min(card_width * 1.28, screen_height * 0.48))
-    local font_size = math.max(42, math.floor(card_height * 0.76))
-    local gap = math.max(8, math.floor(screen_width * 0.014))
-
-    local time_string = os.date("%H%M") -- always 24-hour format
-    self.time_digit_widgets = {}
-    self.last_digit_time = time_string -- widgets have just been created from this value
-    self.time_row = HorizontalGroup:new{ allow_mirroring = false }
-
-    local function addDigit(index)
-        local card, digit_widget = makeFlipCard(
-            time_string:sub(index, index), card_width, card_height, font_size)
-        table.insert(self.time_row, card)
-        table.insert(self.time_digit_widgets, digit_widget)
-    end
-
-    addDigit(1)
-    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
-    addDigit(2)
-    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
-
-    self.colon_widget = TextWidget:new{
-        text = ":",
-        face = Font:getFace("cfont", math.floor(font_size * 0.68)),
-        bold = true,
-        fgcolor = Blitbuffer.COLOR_BLACK,
-        padding = 0,
-    }
-    table.insert(self.time_row, CenterContainer:new{
-        dimen = Geom:new{ w = math.max(20, math.floor(gap * 1.8)), h = card_height },
-        self.colon_widget,
-    })
-    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
-    addDigit(3)
-    table.insert(self.time_row, HorizontalSpan:new{ width = gap })
-    addDigit(4)
-
-    -- Shared larger font and two tightly spaced lines, as in the approved mockup.
-    -- Measure representative longest labels first so both bands use the same
-    -- font size without clipping on the current screen or DPI setting.
-    local info_font_size = math.max(18, math.floor(screen_width * 0.038))
-    local icon_size = math.max(32, math.floor(screen_height * 0.115))
-    local icon_gap = math.max(8, math.floor(icon_size * 0.20))
-    local text_max = math.floor(screen_width * 0.96) - icon_size - 2*icon_gap - math.max(1, math.floor(icon_size/20))
-    text_max = math.max(1, text_max)
-    local samples = {
-        WEATHER_CITY .. " -99°C | Parcialmente nublado",
-        WEATHER_CITY .. " -99°C | Pancadas de chuva",
-        WEATHER_CITY .. " -99°C | Condição indefinida",
-        "segunda-feira, 30 de setembro de 2026",
-        "quarta-feira, 30 de novembro de 2026",
-        "Mín. -99°C Máx. 99°C (ant.)",
-        "Feriado: Confraternização Universal",
-        "Feriado: Proclamação da República",
-    }
-    local info_face, sample_height
-    local line_gap = math.max(1, math.floor(screen_height * 0.002))
-    local weather_gap = math.max(12, math.floor(screen_height * 0.035))
-    local date_gap = weather_gap
-    local band_limit = math.floor((screen_height - self.time_row:getSize().h - weather_gap - date_gap) / 2)
-    while true do
-        info_face = Font:getFace("cfont", info_font_size)
-        local widest, tallest = 0, 0
-        for _, sample in ipairs(samples) do
-            local probe = TextWidget:new{ text=sample, face=info_face, bold=true, padding=0 }
-            local size = probe:getSize()
-            widest, tallest = math.max(widest, size.w), math.max(tallest, size.h)
-        end
-        sample_height = tallest
-        if (widest <= text_max and 2*tallest+line_gap <= band_limit) or info_font_size <= 12 then break end
-        info_font_size = info_font_size - 1
-    end
-    local function makeInfoText(text)
-        return TextWidget:new{
-            text = text, face = info_face, bold = true,
-            max_width = text_max, fgcolor = Blitbuffer.COLOR_BLACK, padding = 0,
-        }
-    end
-    local date_text, date_icon = self:_getDateString()
-    local band_height = math.max(icon_size, 2*sample_height+line_gap)
-    -- Increase only the symmetric vertical spacing, after measuring the
-    -- original fonts and bands so their sizes remain unchanged.
-    -- Cap the new spacing to the available screen height.
-    local available_gap = math.floor((screen_height - self.time_row:getSize().h - 2*band_height) / 2)
-    local desired_gap = math.max(weather_gap, math.floor(screen_height * 0.08))
-    weather_gap = math.max(0, math.min(desired_gap, available_gap - 8))
-    date_gap = weather_gap
-    local function makeBand(text, icon)
-        local band = InfoBand:new{
-            dimen = Geom:new{w=screen_width, h=band_height},
-            text_widget=makeInfoText(" "), second_widget=makeInfoText(" "),
-            icon=icon, icon_size=icon_size, gap=icon_gap, line_gap=line_gap,
-            text_column_width=text_max,
-        }
-        band:setText(text)
-        return band
-    end
-    self.visual_weather_text = WEATHER_CITY .. " | Consultando previsão..."
-    self.weather_band = makeBand(self.visual_weather_text, "unknown")
-    self.date_band = makeBand(date_text, date_icon)
-    local weather_band, date_band = self.weather_band, self.date_band
-    local weather_height, date_height = band_height, band_height
-    self.vertical_container = VerticalGroup:new{
-        align = "center",
-        allow_mirroring = false,
-        weather_band,
-        VerticalSpan:new{ width = weather_gap },
-        self.time_row,
-        VerticalSpan:new{ width = date_gap },
-        date_band,
-    }
-
-    local group_height = self.vertical_container:getSize().h
-    local row_height = self.time_row:getSize().h
-    local group_top = math.floor((screen_height - group_height) / 2)
-    local time_top = group_top + weather_height + weather_gap
-    self.weather_dimen = Geom:new{
-        x = 0, y = group_top, w = screen_width, h = weather_height,
-    }
-    self.time_dimen = Geom:new{
-        x = 0, y = time_top, w = screen_width, h = row_height,
-    }
-    self.date_dimen = Geom:new{
-        x = 0, y = time_top + row_height + date_gap,
-        w = screen_width, h = date_height,
-    }
-    self.centered_container = CenterContainer:new{
-        dimen = Geom:new{w=screen_width,h=screen_height},
-        self.vertical_container,
-    }
+    -- One lightweight child preserves the InputContainer size/ownership contract.
+    -- The custom painter is the only visual renderer; no duplicate clock widget tree.
     self[1] = FrameContainer:new{
-        background = Blitbuffer.COLOR_WHITE,
-        bordersize = 0,
-        padding = 0,
-        self.centered_container,
+        background=Blitbuffer.COLOR_WHITE,bordersize=0,padding=0,
+        Widget:new{dimen=Geom:new{w=self.dimen.w,h=self.dimen.h}},
     }
-
-    -- Dirty rectangles follow the new painted reference grid, not the legacy widget bands.
+    self.covers_fullscreen=true
+    self.last_digit_time=os.date("%H%M")
+    self.visual_weather_text=WEATHER_CITY .. " | Consultando previsão..."
+    self.visual_layout_key="1:false:"..tostring(self.night_active)
+    self.visual_arc_cache=nil
+    self.visual_painter_cache=nil
+    self.visual_partial_ticks=0
+    self.visual_header_key,self.visual_weather_key=nil,nil
     local function visualRegion(y,h)
         local top=math.floor(y*self.dimen.h/758)
         return Geom:new{x=0,y=top,w=self.dimen.w,h=math.ceil((y+h)*self.dimen.h/758)-top}
     end
     self.weather_dimen=visualRegion(568,144)
-    self.time_dimen=visualRegion(205,344)
     self.date_dimen=visualRegion(568,144)
     self.powerd = Device:getPowerDevice()
     self:_applyFrontlight(self.preview.brightness)
@@ -828,16 +597,11 @@ function DigitalClock:showClock()
 end
 
 function DigitalClock:_setWeatherText(text, code)
-    if self.weather_band then
-        self.weather_band.icon = weatherIcon(code)
-        -- Keep the city, current temperature and condition on the first line;
-        -- show the minimum and maximum immediately below it, with no blank line.
-        local first, second = text:match("^(.-) | Mín (.*)$")
-        if first then text = first .. "\nMín. " .. second:gsub("Máx ", "Máx. ") end
-        self.visual_weather_text=text
-        self.weather_band:setText(text)
-        UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.weather_dimen or self.dimen)
-    end
+    if not self.panel_open then return end
+    local first, second = text:match("^(.-) | Mín (.*)$")
+    if first then text = first .. "\nMín. " .. second:gsub("Máx ", "Máx. ") end
+    self.visual_weather_text=text
+    UIManager:setDirty(self,"ui",(self.page==1 and not self.settings_open) and self.weather_dimen or self.dimen)
 end
 
 function DigitalClock:_cancelWeather()
@@ -883,7 +647,7 @@ end
 function DigitalClock:_queueWeather(delay)
     if not self.autoRefreshWeather then return end
     UIManager:unschedule(self.autoRefreshWeather)
-    if self.panel_open and not self.return_suspended and self.preview.wifi then
+    if self.panel_open and not self.return_suspended and self.preview.wifi and not self.weather_pid then
         UIManager:scheduleIn(math.max(1,delay or 1),self.autoRefreshWeather)
     end
 end
@@ -1015,49 +779,107 @@ local function decodeMagicState(data)
     return {model=data:byte(2),on=p==0x23,r=data:byte(7),g=data:byte(8),b=data:byte(9),mode=data:byte(4),hex=table.concat(hex,"-")}
 end
 
-local function queryMagicState(ip,limit)
+-- Cooperative TCP query or explicitly authorized write: no fork, sleep or blocking timeout.
+-- Each poll performs at most one connect/send/receive attempt. Close on every
+-- outcome. Never resend a completed request, including after a timeout.
+local function beginMagicQuery(ip,limit,packet,authorize)
     ip=privateMagicIP(ip)
-    if not ip then return nil,"Informe um IPv4 privado válido" end
+    if not ip then return nil,"IPv4 inválido" end
     local tcp
-    local ok,result,reason=pcall(function()
+    local ok,job=pcall(function()
         local socket=require("socket")
         tcp=assert(socket.tcp())
-        local deadline=socket.gettime()+(limit or 5)
-        local function timeout()
-            local remaining=deadline-socket.gettime()
-            assert(remaining>0,"Tempo limite atingido")
-            assert(tcp:settimeout(remaining,"t"))
-            assert(tcp:settimeout(remaining,"b"))
-        end
-        timeout(); assert(tcp:connect(ip,5577))
-        timeout(); assert(tcp:send(string.char(0x81,0x8A,0x8B,0x96)))
-        timeout(); local data,err=tcp:receive(14)
-        if not data then return nil,"Resposta incompleta: "..tostring(err) end
-        return decodeMagicState(data)
+        assert(tcp:settimeout(0))
+        local started=socket.gettime()
+        return {tcp=tcp,socket=socket,ip=ip,started=started,deadline=started+limit,
+            phase="connect",sent=0,received="",request=packet or string.char(0x81,0x8A,0x8B,0x96),
+            write_only=packet~=nil,authorize=authorize}
     end)
-    if tcp then pcall(tcp.close,tcp) end
-    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
-    return result,reason
+    if not ok then if tcp then pcall(tcp.close,tcp) end;return nil,"Falha ao iniciar consulta" end
+    return job
+end
+local function closeMagicQuery(job)
+    if job and job.tcp then
+        pcall(job.tcp.close,job.tcp)
+        job.tcp=nil
+    end
+end
+local function pollMagicQuery(job)
+    if not job or not job.tcp then return true,nil,"Consulta encerrada" end
+    local ok,done,state,err=pcall(function()
+        local now=job.socket.gettime()
+        if now<job.started or now>=job.deadline then return true,nil,"Tempo limite atingido" end
+        local tcp=job.tcp
+        if job.phase=="connect" then
+            local connected,why=tcp:connect(job.ip,5577)
+            if connected or why=="already connected" then job.phase="send"
+            elseif why~="timeout" and why~="Operation already in progress" then return true,nil,tostring(why)
+            else job.phase="connecting" end
+            return false
+        elseif job.phase=="connecting" then
+            local _,writable,why=job.socket.select(nil,{tcp},0)
+            if why and why~="timeout" then return true,nil,tostring(why) end
+            if writable and #writable>0 then
+                local connected,reason=tcp:connect(job.ip,5577)
+                if connected or reason=="already connected" then job.phase="send"
+                elseif reason~="timeout" and reason~="Operation already in progress" then return true,nil,tostring(reason) end
+            end
+            return false
+        elseif job.phase=="send" then
+            if job.write_only then
+                if not job.authorize then return true,nil,"Escrita sem autorização" end
+                local allowed,reason=job.authorize()
+                if not allowed then return true,nil,reason or "Comando cancelado" end
+            end
+            local last,why,partial=tcp:send(job.request,job.sent+1)
+            local n=last or partial or job.sent
+            if type(n)~="number" or n<job.sent or n>#job.request then return true,nil,"Envio inválido" end
+            job.sent=n
+            if n==#job.request then
+                if job.write_only then return true,true end
+                job.phase="receive"
+            elseif why~="timeout" then return true,nil,tostring(why) end
+            return false
+        elseif job.phase=="receive" then
+            local data,why,partial=tcp:receive(14-#job.received)
+            job.received=job.received..(data or partial or "")
+            if #job.received==14 then
+                local parsed,reason=decodeMagicState(job.received)
+                return true,parsed,reason
+            end
+            if #job.received>14 or why~="timeout" then return true,nil,"Resposta incompleta: "..tostring(why) end
+            return false
+        end
+        return true,nil,"Fase inválida"
+    end)
+    if not ok then closeMagicQuery(job);return true,nil,"Falha TCP" end
+    if done then closeMagicQuery(job) end
+    return done,state,err
 end
 
 function DigitalClock:_showMagicIPDialog()
+    if self.magic_operation then return end
     self:_cancelMagicRefresh();self:_cancelMagicScan()
     if not self.preview.wifi or self:_wifiState()==false then
         UIManager:show(InfoMessage:new{text="Conecte o Kindle à rede Wi-Fi local.",timeout=4});return
     end
     local InputDialog=require("ui/widget/inputdialog")
     local dialog
+    local function close()
+        if self.magic_wizard~=dialog then return false end
+        self:_closeMagicWizard();self:_resetReturnTimer();return true
+    end
     dialog=InputDialog:new{
         title="Consultar IP — Magic Home",input=self.magic_last_ip or "",input_type="text",
-        buttons={{{text="Cancelar",id="close",callback=function() UIManager:close(dialog); self:_resetReturnTimer();self:_refreshMagicAfterInteraction() end},
+        buttons={{{text="Cancelar",id="close",callback=function() if close() then self:_refreshMagicAfterInteraction() end end},
         {text="Consultar",is_enter_default=true,callback=function()
+            if self.magic_wizard~=dialog or not self:_magicVisible() then return end
             local ip=privateMagicIP(dialog:getInputText())
             if not ip then UIManager:show(InfoMessage:new{text="Digite um IPv4 privado válido.",timeout=3});return end
-            UIManager:close(dialog)
-            if not self.panel_open then return end
+            if not close() then return end
             self.magic_last_ip=ip -- RAM only; never included in the OTA payload or persisted.
-            self:_resetReturnTimer()
-            local state,err=queryMagicState(ip)
+            self:_startMagicOperation(function()
+            local state,err=self:_magicReadOperationQuery(ip,5)
             local message
             if state then
                 self.magic_status="Consulta TCP OK"
@@ -1067,9 +889,11 @@ function DigitalClock:_showMagicIPDialog()
                 message="IP: "..ip.."\nFalha: "..tostring(err).."\nConfira a rede local e o IP. Nenhuma fita acionada."
             end
             self:_resetReturnTimer();self:_panelRedraw()
-            UIManager:show(InfoMessage:new{text=message});self:_refreshMagicAfterInteraction()
+            UIManager:show(InfoMessage:new{text=message})
+            end)
         end}}},
     }
+    self.magic_wizard=dialog;self:_cancelReturnTimer()
     UIManager:show(dialog);dialog:onShowKeyboard()
 end
 
@@ -1113,12 +937,14 @@ function DigitalClock:_loadMagicRegistry()
 end
 function DigitalClock:_invalidateMagicStates()
     for i,l in ipairs(self.lights or {}) do
-        l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil
+        l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil;l.last_error=nil
         l.status=self.magic_registry and self.magic_registry[tostring(i)] and "A consultar" or "Toque para cadastrar"
     end
 end
 function DigitalClock:_cancelMagicRefresh()
+    self:_cancelMagicOperation()
     if self.magic_refresh then UIManager:unschedule(self.magic_refresh);self.magic_refresh=nil end
+    closeMagicQuery(self.magic_refresh_query);self.magic_refresh_query=nil
 end
 function DigitalClock:_magicVisible()
     return self.panel_open and not self.return_suspended and self.page==2 and not self.settings_open
@@ -1129,7 +955,7 @@ end
 function DigitalClock:_applyMagicReading(i,state,err)
     local l=self.lights[i];l.on=nil;l.level=nil;l.checked=nil;l.magic_state=nil
     if state and state.model==0x33 then
-        l.on=state.on;l.checked=os.date("%H:%M");l.magic_state=state
+        l.on=state.on;l.checked=os.date("%H:%M");l.magic_state=state;l.last_error=nil
         -- Relative RGB channel amplitude only, not an independent brightness readback.
         if state.on and state.mode==0x61 then l.level=math.floor(math.max(state.r,state.g,state.b)*100/255+0.5) end
         if not state.on then l.level=0 end
@@ -1141,6 +967,7 @@ function DigitalClock:_applyMagicReading(i,state,err)
 end
 local magicPowerIdentity
 function DigitalClock:_startMagicRefresh(preserve)
+    if self.magic_operation then return end
     self:_cancelMagicRefresh()
     self:_cancelMagicScan()
     if not self:_magicVisible() then return end
@@ -1156,31 +983,42 @@ function DigitalClock:_startMagicRefresh(preserve)
     end
     self.magic_status="Consultando estados"
     local index,good=0,0
+    local entry
     local callback
     callback=function()
         if self.magic_refresh~=callback then return end
         if not self:_magicVisible() or not self:_magicOnline() then
-            self:_cancelMagicRefresh(); self:_invalidateMagicStates();self.scene=0;self.magic_status="Consulta interrompida"
+            self:_cancelMagicRefresh();self:_invalidateMagicStates();self.scene=0;self.magic_status="Consulta interrompida"
             if self:_magicVisible() then self:_panelRedraw() end
             return
         end
-        repeat index=index+1 until index>3 or self.magic_registry[tostring(index)]
-        if index>3 then
-            self.magic_refresh=nil
-            self.scene=(previous_scene~=0 and self:_magicSceneStillMatches(previous_scene)) and previous_scene or 0
-            self.magic_status=good.."/3 OK · "..(good==3 and "controle ativo" or good==0 and "indisponível" or "controle parcial")
-            self:_panelRedraw();return
-        end
-        local entry=self.magic_registry[tostring(index)]
         local state,err
-        if magicMAC(entry.mac) then
-            state,err=queryMagicState(entry.ip,2.5)
+        if self.magic_refresh_query then
+            if self.magic_registry[tostring(index)]~=entry then
+                self:_cancelMagicRefresh();self:_invalidateMagicStates();self.scene=0
+                self.magic_status="Cadastro alterado";self:_panelRedraw();return
+            end
+            local done
+            done,state,err=pollMagicQuery(self.magic_refresh_query)
+            if not done then UIManager:scheduleIn(0.10,callback);return end
+            self.magic_refresh_query=nil
             if state and state.model==0x33 then
                 local verified,why=magicPowerIdentity(entry)
                 if not verified then state=nil;err=why end
             end
         else
-            err="MAC ausente. Recadastre a fita."
+            repeat index=index+1 until index>3 or self.magic_registry[tostring(index)]
+            if index>3 then
+                self.magic_refresh=nil
+                self.scene=(previous_scene~=0 and self:_magicSceneStillMatches(previous_scene)) and previous_scene or 0
+                self.magic_status=good.."/3 OK · "..(good==3 and "controle ativo" or good==0 and "indisponível" or "controle parcial")
+                self:_panelRedraw();return
+            end
+            entry=self.magic_registry[tostring(index)]
+            if magicMAC(entry.mac) then
+                self.magic_refresh_query,err=beginMagicQuery(entry.ip,2.5)
+                if self.magic_refresh_query then UIManager:scheduleIn(0.05,callback);return end
+            else err="MAC ausente. Recadastre a fita." end
         end
         self:_applyMagicReading(index,state,err)
         if state and state.model==0x33 then
@@ -1191,7 +1029,7 @@ function DigitalClock:_startMagicRefresh(preserve)
             self.lights[index].status="Identidade não confirmada"
         end
         self:_panelRedraw()
-        UIManager:scheduleIn(0.15,callback)
+        UIManager:scheduleIn(0.05,callback)
     end
     self.magic_refresh=callback
     self:_panelRedraw();UIManager:scheduleIn(0.15,callback)
@@ -1199,7 +1037,7 @@ end
 
 -- One read-only pass after each completed interaction; never interrupt a wizard or scan.
 function DigitalClock:_refreshMagicAfterInteraction()
-    if not self:_magicVisible() or self.magic_refresh or self.magic_tcp_poll
+    if not self:_magicVisible() or self.magic_operation or self.magic_refresh or self.magic_tcp_poll
         or self.magic_wizard or self.magic_udp or self.magic_poll then return end
     self:_startMagicRefresh(true)
 end
@@ -1217,14 +1055,18 @@ function DigitalClock:_saveMagicRegistry(index,entry)
     return true
 end
 function DigitalClock:_showMagicRegistryDialog(index)
+    if self.magic_operation then return end
     self:_cancelMagicRefresh();self:_cancelMagicScan();self:_resetReturnTimer()
     local key=tostring(index)
     local old=self.magic_registry[key]
     local InputDialog=require("ui/widget/inputdialog")
     local dialog
+    local function close()
+        if self.magic_wizard~=dialog then return false end
+        self:_closeMagicWizard();self:_resetReturnTimer();return true
+    end
     local function finish()
-        UIManager:close(dialog)
-        if self.panel_open then self:_resetReturnTimer();self:_startMagicRefresh() end
+        if close() and self:_magicVisible() then self:_startMagicRefresh() end
     end
     local function notice(message)
         UIManager:show(InfoMessage:new{text=message,timeout=4})
@@ -1234,31 +1076,34 @@ function DigitalClock:_showMagicRegistryDialog(index)
         input=old and (old.ip..", "..(old.mac or "")) or "",input_type="text",
         buttons={{{text="Cancelar",id="close",callback=finish},
         {text="Remover",callback=function()
-            if not self.panel_open then UIManager:close(dialog);return end
+            if self.magic_wizard~=dialog or not self:_magicVisible() or self.magic_registry[key]~=old then return end
             if not self:_saveMagicRegistry(index,nil) then notice("Falha ao salvar cadastro.");return end
             finish()
         end},
         {text="Localizar IP",callback=function()
-            if not self.panel_open then UIManager:close(dialog);return end
-            UIManager:close(dialog);self:_locateMagicIP(index)
+            if self.magic_wizard~=dialog or not self:_magicVisible() then return end
+            if close() then self:_locateMagicIP(index) end
         end},
         {text="Salvar",is_enter_default=true,callback=function()
-            if not self.panel_open then UIManager:close(dialog);return end
-            self:_resetReturnTimer()
+            if self.magic_wizard~=dialog or not self:_magicVisible() or self.magic_registry[key]~=old then return end
             local entry=magicEntry(dialog:getInputText())
             if not entry then notice("Digite IP privado, vírgula e MAC (12 caracteres hexadecimais).") ;return end
             for k,v in pairs(self.magic_registry) do
                 if k~=key and (entry.ip==v.ip or entry.mac==v.mac) then notice("IP ou MAC já cadastrado em outra fita.");return end
             end
             if not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
-            local state=queryMagicState(entry.ip)
+            if not close() then return end
+            self:_startMagicOperation(function()
+            local state=self:_magicReadOperationQuery(entry.ip,5)
             if not state or state.model~=0x33 then notice("IP não respondeu como modelo 0x33. Cadastro não alterado.");return end
             local verified,why=magicPowerIdentity(entry)
             if not verified then notice((why or "Identidade não confirmada").." Cadastro não alterado.");return end
             if not self:_saveMagicRegistry(index,entry) then notice("Falha ao salvar cadastro.");return end
-            finish()
+            self.scene=0;self:_invalidateMagicStates();self.magic_status="Cadastro atualizado";self:_panelRedraw()
+            end)
         end}}},
     }
+    self.magic_wizard=dialog;self:_cancelReturnTimer()
     UIManager:show(dialog);dialog:onShowKeyboard()
 end
 
@@ -1338,7 +1183,9 @@ local function magicIPCandidate(registry,index,route,neighbors)
     return {ip=found,mac=mac}
 end
 function DigitalClock:_locateMagicIP(index)
+    if self.magic_operation then return end
     self:_cancelMagicRefresh();self:_cancelMagicScan();self:_resetReturnTimer()
+    self:_startMagicOperation(function()
     local function notice(msg)
         UIManager:show(InfoMessage:new{text=msg,timeout=5})
     end
@@ -1361,7 +1208,7 @@ function DigitalClock:_locateMagicIP(index)
         end
         local entry,why=magicIPCandidate(self.magic_registry,index,current,magicARP(current))
         if not entry or entry.ip~=candidate.ip or entry.mac~=candidate.mac then return nil,why or "IP mudou" end
-        local state,reason=queryMagicState(entry.ip,1.5)
+        local state,reason=self:_magicReadOperationQuery(entry.ip,1.5)
         if not state or state.model~=0x33 then return nil,reason or "Modelo não confirmado" end
         local verified,message=magicPowerIdentity(entry)
         if not verified then return nil,message end
@@ -1380,52 +1227,125 @@ function DigitalClock:_locateMagicIP(index)
     end
     local ok,why=validate()
     if not ok then notice((why or "Identidade não confirmada")..". Cadastro preservado.");return end
-    if candidate.ip==old.ip then notice("O IP cadastrado continua correto.");self:_startMagicRefresh();return end
+    if candidate.ip==old.ip then notice("O IP cadastrado continua correto.");return end
     local ButtonDialog=require("ui/widget/buttondialog")
     local dialog
     local function close()
-        if self.magic_wizard~=dialog then return false end
+        if self.magic_wizard~=dialog or not self:_magicVisible() then return false end
         self:_closeMagicWizard();self:_resetReturnTimer();return true
     end
     self:_cancelReturnTimer()
     dialog=ButtonDialog:new{title=self.lights[index].name..": atualizar IP?\n"..old.ip.." → "..candidate.ip.."\nMAC preservado. Nenhuma fita será acionada.",
         dismissable=false,width=math.floor(self.dimen.w*0.85),
-        buttons={{{text="Cancelar",callback=close},{text="Confirmar",callback=function()
+        buttons={{{text="Cancelar",callback=function() if close() then self:_refreshMagicAfterInteraction() end end},{text="Confirmar",callback=function()
             if not close() then return end
+            self:_startMagicOperation(function()
             local confirmed,reason=validate()
             if not confirmed then notice((reason or "Identidade não confirmada")..". Cadastro preservado.");return end
             if not self:_saveMagicRegistry(index,candidate) then notice("Falha ao salvar cadastro.");return end
-            self:_startMagicRefresh()
+            self.scene=0;self:_invalidateMagicStates();self.magic_status="Cadastro atualizado";self:_panelRedraw()
+            end)
         end}}}}
     self.magic_wizard=dialog
     UIManager:show(dialog)
+    end)
 end
-local function sendMagicPower(entry,want)
+-- One cooperative command at a time. A suspended coroutine never owns a
+-- socket outside its operation; cancellation closes it before discarding it.
+function DigitalClock:_cancelMagicOperation()
+    local op=self.magic_operation
+    if not op then return end
+    self.magic_operation=nil
+    if op.callback then UIManager:unschedule(op.callback) end
+    closeMagicQuery(op.job);op.job=nil
+    self:_invalidateMagicStates();self.scene=0
+    self.magic_status="Operação interrompida"
+end
+function DigitalClock:_magicOperationReady(op)
+    if self.magic_operation~=op or not self:_magicVisible() or not self:_magicOnline() then
+        return nil,"Operação cancelada"
+    end
+    for i=1,3 do
+        if self.magic_registry[tostring(i)]~=op.registry[i] then return nil,"Cadastro alterado" end
+    end
+    return true
+end
+function DigitalClock:_startMagicOperation(body)
+    if self.magic_operation then return end -- no queued or duplicate gestures
+    if not self:_magicVisible() or not self:_magicOnline() then
+        self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return
+    end
+    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp or self.magic_poll then
+        self:_magicSceneNotice("Conclua a consulta ou cadastro primeiro.");return
+    end
+    local op={registry={}}
+    for i=1,3 do op.registry[i]=self.magic_registry[tostring(i)] end
+    op.thread=coroutine.create(body)
+    self.magic_operation=op
+    local function tick()
+        if self.magic_operation~=op then return end
+        if not self:_magicOperationReady(op) then
+            self:_cancelMagicOperation()
+            if self:_magicVisible() then self:_panelRedraw() end
+            return
+        end
+        local ok,delay=coroutine.resume(op.thread)
+        if self.magic_operation~=op then return end
+        if not ok then
+            self:_cancelMagicOperation()
+            self.magic_status="Falha na operação · atualize estados"
+            if self:_magicVisible() then self:_panelRedraw() end
+            return
+        end
+        if coroutine.status(op.thread)=="dead" then
+            closeMagicQuery(op.job);op.job=nil;self.magic_operation=nil
+            self:_refreshMagicAfterInteraction()
+            return
+        end
+        UIManager:scheduleIn(math.max(0.05,tonumber(delay) or 0.05),op.callback)
+    end
+    op.callback=tick
+    self:_resetReturnTimer()
+    self.magic_status="Processando iluminação";self:_panelRedraw()
+    UIManager:scheduleIn(0.05,tick)
+end
+local function cooperativeMagicExchange(self,ip,limit,packet,entry)
+    local op=self.magic_operation
+    if not op or not self:_magicOperationReady(op) then return nil,"Operação cancelada" end
+    local authorize
+    if packet then
+        authorize=function()
+            local ready,why=self:_magicOperationReady(op)
+            if not ready then return nil,why end
+            return magicPowerIdentity(entry)
+        end
+    end
+    local job,err=beginMagicQuery(ip,limit,packet,authorize)
+    if not job then return nil,err end
+    op.job=job
+    while true do
+        coroutine.yield(0.05)
+        -- The scheduler verifies ownership, visibility, Wi-Fi and registry
+        -- before resuming. Authorization is also checked immediately at send.
+        local done,state,why=pollMagicQuery(job)
+        if done then op.job=nil;return state,why end
+    end
+end
+local function cooperativeMagicQuery(self,ip,limit)
+    return cooperativeMagicExchange(self,ip,limit or 1.5)
+end
+function DigitalClock:_magicReadOperationQuery(ip,limit)
+    return cooperativeMagicQuery(self,ip,limit)
+end
+local function sendMagicPower(self,entry,want)
     if type(want)~="boolean" then return nil,"Estado inválido" end
     local ip=entry and privateMagicIP(entry.ip)
     if not ip then return nil,"IP inválido" end
-    local tcp
-    local ok,result=pcall(function()
-        local socket=require("socket")
-        tcp=assert(socket.tcp())
-        local deadline=socket.gettime()+1.5
-        local function timeout()
-            local remaining=deadline-socket.gettime()
-            assert(remaining>0,"Tempo limite atingido")
-            assert(tcp:settimeout(remaining,"t"));assert(tcp:settimeout(remaining,"b"))
-        end
-        timeout();assert(tcp:connect(ip,5577))
-        local identity,why=magicPowerIdentity(entry);assert(identity,why)
-        local power=want and 0x23 or 0x24
-        local packet=string.char(0x71,power,0x0F,(0x71+power+0x0F)%256)
-        timeout();assert(tcp:send(packet)==#packet,"Envio não confirmado")
-        return true
-    end)
-    if tcp then pcall(tcp.close,tcp) end
-    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
-    return result
+    local power=want and 0x23 or 0x24
+    local packet=string.char(0x71,power,0x0F,(0x71+power+0x0F)%256)
+    return cooperativeMagicExchange(self,ip,1.5,packet,entry)
 end
-function DigitalClock:_toggleMagicPower(i)
+function DigitalClock:_toggleMagicPowerBody(i)
     self:_resetReturnTimer()
     local function notice(msg)
         UIManager:show(InfoMessage:new{text=msg,timeout=5})
@@ -1438,7 +1358,7 @@ function DigitalClock:_toggleMagicPower(i)
     if not magicMAC(entry.mac) then notice("MAC ausente. Use Cadastrar fitas para confirmar a associação.");return end
     local previous=l.on
     if type(previous)~="boolean" then notice("Atualize o estado antes de acionar.");return end
-    local state,err=queryMagicState(entry.ip,1.5)
+    local state,err=cooperativeMagicQuery(self,entry.ip,1.5)
     local identity,why=magicPowerIdentity(entry)
     if not state or state.model~=0x33 or not identity then
         self:_applyMagicReading(i,nil,why or err);self.magic_status="Comando bloqueado";self:_panelRedraw()
@@ -1450,13 +1370,13 @@ function DigitalClock:_toggleMagicPower(i)
         notice("O estado mudou. Toque novamente se desejar alternar.");return
     end
     local want=not previous
-    local sent,senderr=sendMagicPower(entry,want)
+    self.scene=0
+    local sent,senderr=sendMagicPower(self,entry,want)
     -- A failed send may still have reached the device. Read back, never resend automatically.
-    local socket=require("socket")
-    socket.sleep(0.25)
-    local after,readerr=queryMagicState(entry.ip,1.5)
+    coroutine.yield(0.25)
+    local after,readerr=cooperativeMagicQuery(self,entry.ip,1.5)
     if sent and after and after.model==0x33 and after.on~=want then
-        socket.sleep(0.25);after,readerr=queryMagicState(entry.ip,1.5)
+        coroutine.yield(0.25);after,readerr=cooperativeMagicQuery(self,entry.ip,1.5)
     end
     local verified,verr=magicPowerIdentity(entry)
     if not verified or not after or after.model~=0x33 then
@@ -1500,34 +1420,16 @@ local function magicBrightnessPacket(rgb)
     local sum=0;for j=1,#packet do sum=(sum+packet:byte(j))%256 end
     return packet..string.char(sum)
 end
-local function sendMagicBrightness(entry,rgb)
+local function sendMagicBrightness(self,entry,rgb)
     local ip=entry and privateMagicIP(entry.ip)
     if not ip then return nil,"IP inválido" end
-    local tcp
-    local ok,result=pcall(function()
-        local socket=require("socket")
-        tcp=assert(socket.tcp())
-        local deadline=socket.gettime()+1.5
-        local function timeout()
-            local remaining=deadline-socket.gettime()
-            assert(remaining>0,"Tempo limite atingido")
-            assert(tcp:settimeout(remaining,"t"));assert(tcp:settimeout(remaining,"b"))
-        end
-        timeout();assert(tcp:connect(ip,5577))
-        local identity,why=magicPowerIdentity(entry);assert(identity,why)
-        local packet=magicBrightnessPacket(rgb)
-        timeout();assert(tcp:send(packet)==#packet,"Envio não confirmado")
-        return true
-    end)
-    if tcp then pcall(tcp.close,tcp) end
-    if not ok then return nil,tostring(result):match("[^:]+$") or "Falha TCP" end
-    return result
+    return cooperativeMagicExchange(self,ip,1.5,magicBrightnessPacket(rgb),entry)
 end
 local function magicBrightnessMatches(state,target)
     return state and state.model==0x33 and state.on and state.mode==0x61
         and math.abs(state.r-target.r)<=1 and math.abs(state.g-target.g)<=1 and math.abs(state.b-target.b)<=1
 end
-function DigitalClock:_adjustMagicBrightness(i,delta)
+function DigitalClock:_adjustMagicBrightnessBody(i,delta)
     self:_resetReturnTimer()
     local function notice(msg) UIManager:show(InfoMessage:new{text=msg,timeout=5}) end
     if not self:_magicVisible() or not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
@@ -1537,7 +1439,7 @@ function DigitalClock:_adjustMagicBrightness(i,delta)
     if not entry or not l then notice("Cadastre esta fita primeiro.");return end
     if not magicMAC(entry.mac) then notice("MAC ausente. Use Cadastrar fitas para confirmar a associação.");return end
     if not l.magic_state then notice("Atualize o estado antes de ajustar.");return end
-    local state,err=queryMagicState(entry.ip,1.5)
+    local state,err=cooperativeMagicQuery(self,entry.ip,1.5)
     local identity,why=magicPowerIdentity(entry)
     if not state or state.model~=0x33 or not identity then
         self:_applyMagicReading(i,nil,why or err);self.magic_status="Comando bloqueado";self:_panelRedraw()
@@ -1549,12 +1451,13 @@ function DigitalClock:_adjustMagicBrightness(i,delta)
     end
     local target,reason=magicBrightnessTarget(state,delta)
     if not target then notice(reason);return end
-    local sent,senderr=sendMagicBrightness(entry,target)
+    self.scene=0
+    local sent,senderr=sendMagicBrightness(self,entry,target)
     -- Read back even after failed send; never resend automatically.
-    local socket=require("socket");socket.sleep(0.25)
-    local after,readerr=queryMagicState(entry.ip,1.5)
+    coroutine.yield(0.25)
+    local after,readerr=cooperativeMagicQuery(self,entry.ip,1.5)
     if sent and not magicBrightnessMatches(after,target) then
-        socket.sleep(0.25);after,readerr=queryMagicState(entry.ip,1.5)
+        coroutine.yield(0.25);after,readerr=cooperativeMagicQuery(self,entry.ip,1.5)
     end
     local verified,verr=magicPowerIdentity(entry)
     if not verified or not after or after.model~=0x33 then
@@ -1605,9 +1508,9 @@ function DigitalClock:_loadMagicScenes()
     end
     self.magic_scenes=cleanMagicScenes(saved)
 end
-local function magicSceneRead(entry)
+local function magicSceneRead(self,entry)
     if not entry or not magicMAC(entry.mac) then return nil,"Cadastro ou MAC ausente" end
-    local state,err=queryMagicState(entry.ip,1.5)
+    local state,err=cooperativeMagicQuery(self,entry.ip,1.5)
     if not state or state.model~=0x33 then return nil,err or "Modelo não confirmado" end
     local identity,why=magicPowerIdentity(entry)
     if not identity then return nil,why end
@@ -1634,12 +1537,12 @@ function DigitalClock:_magicSceneNotice(msg)
     self:_resetReturnTimer();self:_panelRedraw()
     UIManager:show(InfoMessage:new{text=msg})
 end
-function DigitalClock:_captureMagicScene(index)
+function DigitalClock:_captureMagicSceneBody(index)
     if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
     local next_scenes=cleanMagicScenes(self.magic_scenes);local captured={}
     for i=1,3 do
         local key=tostring(i);local entry=self.magic_registry[key]
-        local state,err=magicSceneRead(entry)
+        local state,err=magicSceneRead(self,entry)
         self:_applyMagicReading(i,state,err)
         if not state or (state.on and state.mode~=0x61) then
             self.scene=0;self.magic_status="Cena não salva"
@@ -1661,7 +1564,7 @@ function DigitalClock:_captureMagicScene(index)
     self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." salva. Nenhuma fita foi acionada.")
 end
 -- A scene is not atomic across controllers: stop on the first failed step, never retry writes.
-function DigitalClock:_applyMagicScene(index)
+function DigitalClock:_applyMagicSceneBody(index)
     if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
     local target=cleanMagicScenes(self.magic_scenes)[tostring(index)]
     if not target then self:_magicSceneNotice("Salve a cena primeiro.");return end
@@ -1681,27 +1584,26 @@ function DigitalClock:_applyMagicScene(index)
     for i=1,3 do
         local key=tostring(i);local entry=self.magic_registry[key]
         if not stillReady(i) then failure(i,"Rede ou associação alterada",0,true);return end
-        local state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+        local state,err=magicSceneRead(self,entry);self:_applyMagicReading(i,state,err)
         if not state then failure(i,err,0,true);return end
     end
-    local socket=require("socket")
     for i=1,3 do
         local key=tostring(i);local entry=self.magic_registry[key];local want=target[key]
-        local state,err=magicSceneRead(entry)
+        local state,err=magicSceneRead(self,entry)
         if not state then self:_applyMagicReading(i,nil,err);failure(i,err,i-1,false);return end
         if not stillReady(i) or self.magic_registry[key]~=entry then failure(i,"Rede ou associação alterada",i-1,false);return end
         if state.on~=want.on then
-            local sent,why=sendMagicPower(entry,want.on)
-            socket.sleep(0.25)
-            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+            local sent,why=sendMagicPower(self,entry,want.on)
+            coroutine.yield(0.25)
+            state,err=magicSceneRead(self,entry);self:_applyMagicReading(i,state,err)
             if not sent or not state or state.on~=want.on then failure(i,why or err,i-1,false);return end
         end
         -- Off snapshots do not write color. If powering on, power may briefly restore the previous color.
         if want.on and not magicSceneMatches(state,want) then
             if not stillReady(i) or self.magic_registry[key]~=entry then failure(i,"Rede ou associação alterada",i-1,false);return end
-            local sent,why=sendMagicBrightness(entry,want)
-            socket.sleep(0.25)
-            state,err=magicSceneRead(entry);self:_applyMagicReading(i,state,err)
+            local sent,why=sendMagicBrightness(self,entry,want)
+            coroutine.yield(0.25)
+            state,err=magicSceneRead(self,entry);self:_applyMagicReading(i,state,err)
             if not sent or not magicSceneMatches(state,want) then failure(i,why or err,i-1,false);return end
         end
         self:_applyMagicReading(i,state)
@@ -1712,7 +1614,7 @@ function DigitalClock:_applyMagicScene(index)
         local key=tostring(i)
         if not stillReady(i) then failure(i,"Rede ou associação alterada",matched,false);return end
         local entry=self.magic_registry[key]
-        local state,err=magicSceneRead(entry)
+        local state,err=magicSceneRead(self,entry)
         if not stillReady(i) or self.magic_registry[key]~=entry then failure(i,"Rede ou associação alterada",matched,false);return end
         self:_applyMagicReading(i,state,err)
         if magicSceneMatches(state,target[key]) then matched=matched+1 end
@@ -1721,7 +1623,7 @@ function DigitalClock:_applyMagicScene(index)
     else self.magic_status=matched.."/3 · cena incompleta";self:_magicSceneNotice("Nem todos os estados foram confirmados. Atualize antes de tentar novamente.") end
 end
 -- Explicit group power only. Verify all three endpoints before any write.
-function DigitalClock:_controlMagicGroup(action)
+function DigitalClock:_controlMagicGroupBody(action)
     if action~="on" and action~="off" then return end
     self:_resetReturnTimer()
     if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
@@ -1746,25 +1648,24 @@ function DigitalClock:_controlMagicGroup(action)
     for i=1,3 do
         local entry=self.magic_registry[tostring(i)]
         if not entry or not ready(i,entry) then fail(i,"Cadastro ou rede indisponível");return end
-        local state,err=magicSceneRead(entry)
+        local state,err=magicSceneRead(self,entry)
         self:_applyMagicReading(i,state,err)
         if not state or not ready(i,entry) then fail(i,err or "Rede ou associação alterada");return end
         plans[i]={entry=entry,before=state.on}
     end
-    local socket=require("socket")
     for i,plan in ipairs(plans) do
         if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
-        local state,err=magicSceneRead(plan.entry)
+        local state,err=magicSceneRead(self,plan.entry)
         if not state or not ready(i,plan.entry) then fail(i,err or "Rede ou associação alterada");return end
         if state.on~=plan.before then fail(i,"O estado mudou durante a consulta");return end
         if state.on~=want then
             self.scene=0;started=true
-            local sent,why=sendMagicPower(plan.entry,want)
+            local sent,why=sendMagicPower(self,plan.entry,want)
             -- Read only: tolerate delayed controller state; never repeat the power write.
             for _,delay in ipairs({0.25,0.25,0.50}) do
-                socket.sleep(delay)
+                coroutine.yield(delay)
                 if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
-                state,err=magicSceneRead(plan.entry)
+                state,err=magicSceneRead(self,plan.entry)
                 if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
                 if state and state.on==want then break end
                 if err=="MAC não confirmado. Confira IP e recadastre." or err=="Rede local diferente" then
@@ -1780,7 +1681,7 @@ function DigitalClock:_controlMagicGroup(action)
     completed=0
     for i,plan in ipairs(plans) do
         if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
-        local state,err=magicSceneRead(plan.entry)
+        local state,err=magicSceneRead(self,plan.entry)
         if not state or not ready(i,plan.entry) or state.on~=want then fail(i,err or "Estado final não confirmado");return end
         self:_applyMagicReading(i,state);completed=completed+1
     end
@@ -1788,9 +1689,29 @@ function DigitalClock:_controlMagicGroup(action)
     self:_resetReturnTimer();self:_panelRedraw()
 end
 
+function DigitalClock:_toggleMagicPower(i)
+    self:_startMagicOperation(function() self:_toggleMagicPowerBody(i) end)
+end
+
+function DigitalClock:_adjustMagicBrightness(i,delta)
+    self:_startMagicOperation(function() self:_adjustMagicBrightnessBody(i,delta) end)
+end
+
+function DigitalClock:_captureMagicScene(index)
+    self:_startMagicOperation(function() self:_captureMagicSceneBody(index) end)
+end
+
+function DigitalClock:_applyMagicScene(index)
+    self:_startMagicOperation(function() self:_applyMagicSceneBody(index) end)
+end
+
+function DigitalClock:_controlMagicGroup(action)
+    self:_startMagicOperation(function() self:_controlMagicGroupBody(action) end)
+end
+
 -- Secondary commands remain accessible without crowding the approved screen.
 function DigitalClock:_showMagicControls(index)
-    if self.magic_wizard then return end
+    if self.magic_operation or self.magic_wizard then return end
     if self.magic_tcp_poll then
         self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw();self:_refreshMagicAfterInteraction();return
     end
@@ -1827,6 +1748,7 @@ function DigitalClock:_showMagicControls(index)
 end
 
 function DigitalClock:_showMagicSceneDialog(index)
+    if self.magic_operation then return end
     if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then
         UIManager:show(InfoMessage:new{text="Conclua a consulta ou cadastro primeiro.",timeout=4});return
     end
@@ -1836,8 +1758,15 @@ function DigitalClock:_showMagicSceneDialog(index)
     local function close() self:_closeMagicWizard();self:_resetReturnTimer() end
     local function show(title,rows)
         self:_closeMagicWizard();self:_cancelReturnTimer()
-        self.magic_wizard=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
-        UIManager:show(self.magic_wizard)
+        local widget
+        for _,row in ipairs(rows) do for _,button in ipairs(row) do
+            local callback=button.callback
+            button.callback=function()
+                if self.magic_wizard==widget and self:_magicVisible() and not self.magic_operation then callback() end
+            end
+        end end
+        widget=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
+        self.magic_wizard=widget;UIManager:show(widget)
     end
     local rows={}
     if saved then rows[#rows+1]={{text="Aplicar cena",callback=function() close();self:_applyMagicScene(index);self:_refreshMagicAfterInteraction() end}} end
@@ -1855,6 +1784,7 @@ function DigitalClock:_closeMagicWizard()
     end
 end
 function DigitalClock:_cancelMagicTCPScan()
+    closeMagicQuery(self.magic_scan_query);self.magic_scan_query=nil
     if self.magic_tcp_poll then
         UIManager:unschedule(self.magic_tcp_poll);self.magic_tcp_poll=nil
         self.magic_status='Busca cancelada'
@@ -1870,8 +1800,13 @@ function DigitalClock:_showMagicWizard(results,route)
     end
     local function dialog(title,rows)
         self:_closeMagicWizard();self:_cancelReturnTimer()
-        self.magic_wizard=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
-        UIManager:show(self.magic_wizard)
+        local widget
+        for _,row in ipairs(rows) do for _,button in ipairs(row) do
+            local callback=button.callback
+            button.callback=function() if self.magic_wizard==widget and self:_magicVisible() then callback() end end
+        end end
+        widget=ButtonDialog:new{title=title,buttons=rows,dismissable=false,width=math.floor(self.dimen.w*0.85)}
+        self.magic_wizard=widget;UIManager:show(widget)
     end
     local step
     step=function(i)
@@ -1882,6 +1817,8 @@ function DigitalClock:_showMagicWizard(results,route)
             lines[#lines+1]='MAC obtido da rede quando disponível; não autenticado.'
             dialog(table.concat(lines,'\n'),{{{text='Cancelar',callback=finish},{text='Cadastrar todas',callback=function()
                 if not self:_magicVisible() or not self:_magicOnline() then finish();return end
+                self:_closeMagicWizard();self:_resetReturnTimer()
+                self:_startMagicOperation(function()
                 -- Revalidate the route and each selected endpoint before committing all three.
                 local current=magicSubnet()
                 if not current or current.iface~=route.iface or current.prefix~=route.prefix then
@@ -1889,13 +1826,21 @@ function DigitalClock:_showMagicWizard(results,route)
                 end
                 for j=1,3 do
                     local e=chosen[tostring(j)]
-                    local state=queryMagicState(e.ip,1.5)
+                    local state=self:_magicReadOperationQuery(e.ip,1.5)
                     local mac=magicARP(route)[e.ip]
-                    if not state or state.model~=0x33 or not magicMAC(e.mac) or not mac or e.mac~=mac then
+                    if not state or state.model~=0x33 or not magicMAC(e.mac) or not mac or e.mac~=mac or not magicPowerIdentity(e) then
                         finish();UIManager:show(InfoMessage:new{text='Dispositivo indisponível ou identidade alterada. Cadastro anterior preservado.'});return
                     end
                     e.mac=mac
                 end
+                -- Recheck all associations again after the last asynchronous read.
+                local final=magicSubnet()
+                if not final or final.iface~=route.iface or final.prefix~=route.prefix then
+                    finish();UIManager:show(InfoMessage:new{text="Rede alterada. Cadastro anterior preservado."});return
+                end
+                for j=1,3 do if not magicPowerIdentity(chosen[tostring(j)]) then
+                    finish();UIManager:show(InfoMessage:new{text="Identidade alterada. Cadastro anterior preservado."});return
+                end end
                 local clean=cleanMagicRegistry(chosen)
                 if not (clean['1'] and clean['2'] and clean['3']) then
                     finish();UIManager:show(InfoMessage:new{text='IP ou MAC duplicado. Cadastro anterior preservado.'});return
@@ -1905,8 +1850,10 @@ function DigitalClock:_showMagicWizard(results,route)
                     if self.persistence then pcall(self.persistence.saveSetting,self.persistence,'magic_registry_v1',old) end
                     finish();UIManager:show(InfoMessage:new{text='Falha ao salvar cadastro.'});return
                 end
-                self.magic_registry=clean
+                self.magic_registry=clean;self.scene=0;self:_invalidateMagicStates()
+                self.magic_status="Cadastro atualizado";self:_panelRedraw()
                 finish()
+                end)
             end}}})
             return
         end
@@ -1970,6 +1917,7 @@ function DigitalClock:_startMagicTCPScan()
         return true
     end
     local function finishScan(expired)
+        closeMagicQuery(self.magic_scan_query);self.magic_scan_query=nil
         self.magic_tcp_poll=nil;self:_resetReturnTimer()
         self.magic_status=#results..'/3 encontradas';self:_panelRedraw()
         if #results==3 then
@@ -1986,10 +1934,21 @@ function DigitalClock:_startMagicTCPScan()
         if not stillScanning(poll) then return end
         local left=remaining()
         if left<=0 then finishScan(true);return end
-        idx=idx+1
-        local ip=candidates[idx]
+        local ip,state
+        if self.magic_scan_query then
+            ip=candidates[idx]
+            local done
+            done,state=pollMagicQuery(self.magic_scan_query)
+            if not done then UIManager:scheduleIn(0.05,poll);return end
+            self.magic_scan_query=nil
+        else
+            idx=idx+1;ip=candidates[idx]
+            if ip then
+                self.magic_scan_query=beginMagicQuery(ip,math.min(0.65,left))
+                if self.magic_scan_query then UIManager:scheduleIn(0.05,poll);return end
+            end
+        end
         if ip then
-            local state=queryMagicState(ip,math.min(0.65,left))
             if not stillScanning(poll) then return end
             if remaining()<=0 then finishScan(true);return end
             if state and state.model==0x33 then
@@ -2133,6 +2092,8 @@ local function decodeAlertPayload(payload)
 end
 
 function DigitalClock:_setupAlerts()
+    local session=self.refresh_session
+    local function active() return self.refresh_session==session and self.panel_open and not self.return_suspended end
     self.alert_items,self.alert_stamp,self.alert_failed={},nil,true
     self.alert_count=0
     local function done(success)
@@ -2141,7 +2102,7 @@ function DigitalClock:_setupAlerts()
         self:_queueAlerts(self.preview.eco and 1800 or 900)
     end
     self.pollAlerts=function()
-        if not self.alert_pid then return end
+        if not active() or not self.alert_pid then return end
         if ffiUtil.isSubProcessDone(self.alert_pid) then
             local ok,payload=pcall(ffiUtil.readAllFromFD,self.alert_fd)
             self.alert_pid,self.alert_fd=nil,nil
@@ -2155,7 +2116,7 @@ function DigitalClock:_setupAlerts()
         else self.alert_polls=self.alert_polls+1;UIManager:scheduleIn(1,self.pollAlerts) end
     end
     self.refreshAlerts=function()
-        if not self.panel_open or self.return_suspended or not self.preview.alerts or not self.preview.wifi or self.alert_pid then return end
+        if not active() or not self.preview.alerts or not self.preview.wifi or self.alert_pid then return end
         if self:_wifiState()==false or self:_wifiConnected()==false then
             self.alert_failed=true
             -- Only when explicitly offline. Keep normal connected cadence,
@@ -2190,6 +2151,8 @@ function DigitalClock:_showAlertDetails()
 end
 
 function DigitalClock:_setupWeather()
+    local session=self.refresh_session
+    local function active() return self.refresh_session==session and self.panel_open and not self.return_suspended end
     self.weather_last = nil
     self.weather_last_code = nil
     self:_restoreWeatherCache()
@@ -2199,7 +2162,7 @@ function DigitalClock:_setupWeather()
         self:_queueWeather(self.preview.eco and self:_weatherInterval() or WEATHER_RETRY)
     end
     self.pollWeather = function()
-        if not self.weather_pid then return end
+        if not active() or not self.weather_pid then return end
         if ffiUtil.isSubProcessDone(self.weather_pid) then
             local ok, text = pcall(ffiUtil.readAllFromFD, self.weather_fd)
             self.weather_pid, self.weather_fd = nil, nil
@@ -2227,7 +2190,7 @@ function DigitalClock:_setupWeather()
         end
     end
     self.autoRefreshWeather = function()
-        if self.weather_pid or not self.panel_open or self.return_suspended or not self.preview.wifi then return end
+        if not active() or self.weather_pid or not self.preview.wifi then return end
         if self:_wifiState()==false or self:_wifiConnected()==false then
             if (self.wifi_waits or 0)>0 then
                 self.wifi_waits = self.wifi_waits-1
@@ -2279,97 +2242,164 @@ function DigitalClock:_resetReturnTimer()
     UIManager:scheduleIn(delay, callback)
 end
 
--- Avoid rebuilding unchanged digit text; keep the existing dirty regions and
--- scheduled refreshes for headers, alerts, and the E Ink composition.
+-- Exact union of changed digit cards, using the approved 1024x758 grid.
+local CLOCK_CARD_X={56,270,546,760}
 function DigitalClock:_updateClockDigits(time_string)
-    local previous = self.last_digit_time
-    local count = 0
-    for index = 1, 4 do
-        local digit = time_string:sub(index, index)
-        if not previous or previous:sub(index, index) ~= digit then
-            self.time_digit_widgets[index]:setText(digit)
-            count = count + 1
+    local previous=self.last_digit_time
+    self.last_digit_time=time_string
+    local left,right,count
+    count=0
+    for i,x in ipairs(CLOCK_CARD_X) do
+        if not previous or previous:sub(i,i)~=time_string:sub(i,i) then
+            left=left or x
+            right=x+207
+            count=count+1
         end
     end
-    self.last_digit_time = time_string
-    return count
+    if count==0 then return 0,nil end
+    local sx,sy=self.dimen.w/1024,self.dimen.h/758
+    local x0,x1=math.floor(left*sx),math.ceil(right*sx)
+    local y0,y1=math.floor(226*sy),math.ceil(532*sy)
+    return count,Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0}
 end
 
+-- Track only states for which a physical refresh has been requested.
+-- Bound retained XText resources and release them on suspend or close.
+function DigitalClock:_clearPainterCache()
+    local cache=self.visual_painter_cache
+    self.visual_painter_cache=nil
+    if not cache then return end
+    for _,entry in pairs(cache.texts) do entry.widget:free() end
+end
+-- One maintenance refresh per 30 changed clock ticks at most; navigation,
+-- resume and mode transitions reset this counter. No extra timer is needed.
+function DigitalClock:_clockMaintenance(changed)
+    if changed<=0 then return false end
+    self.visual_partial_ticks=(self.visual_partial_ticks or 0)+1
+    if self.visual_partial_ticks>=30 then
+        self.visual_partial_ticks=0
+        return true
+    end
+    return false
+end
+function DigitalClock:_clockStatusKeys(now)
+    local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
+    local charge=ok and tonumber(capacity) and capacity.."%" or "—"
+    local connected=self:_wifiConnected()
+    local header=charge..":"..tostring(connected==true)
+    local stamp=self.forecast_stamp
+    local stale=not stamp or now-stamp>self:_weatherInterval()+WEATHER_RETRY
+    local note=tostring(stamp)..":"..tostring(stale or not self.preview.wifi or connected==false or (self.visual_weather_text or ""):find("(ant.)",1,true)~=nil)
+    return header,note
+end
+function DigitalClock:_refreshClockStatus(now)
+    local header,note=self:_clockStatusKeys(now)
+    if self.visual_header_key~=header then
+        local sx,sy=self.dimen.w/1024,self.dimen.h/758
+        local x0=math.floor(800*sx)
+        UIManager:setDirty(self,"ui",Geom:new{x=(self.dimen.x or 0)+x0,y=self.dimen.y or 0,w=self.dimen.w-x0,h=math.ceil(60*sy)})
+        self.visual_header_key=header
+    end
+    if self.visual_weather_key~=note then
+        UIManager:setDirty(self,"ui",self.weather_dimen)
+        self.visual_weather_key=note
+    end
+end
 function DigitalClock:setupAutoRefreshTime()
+    local session={}
+    self.refresh_session=session
+    local function active()
+        return self.refresh_session==session and self.panel_open and not self.return_suspended
+    end
+    local function schedule(delay,callback)
+        UIManager:unschedule(callback)
+        if active() then UIManager:scheduleIn(delay,callback) end
+    end
+    local function closeBatteryWarning()
+        local warning=self.bat_info_msg
+        self.bat_info_msg=nil
+        if warning then warning:onTapClose() end
+    end
     self:_setupWeather()
     self:_setupAlerts()
     -- Update changed individual digits on the next minute boundary.
     self.autoRefreshTime = function()
+        if not active() then return end
         logger.dbg("updating flip clock...", os.time())
         local time_string = os.date("%H%M")
-        self:_updateClockDigits(time_string)
-        local alert_key = table.concat((function() local t={} for _,a in ipairs(self:_activeAlerts()) do t[#t+1]=a[3]..a[2] end return t end)(),"|")
+        local changed,region=self:_updateClockDigits(time_string)
+        local alert_key = table.concat((function()
+            local t={}
+            for _,a in ipairs(self:_activeAlerts()) do t[#t+1]=table.concat(a,"\t") end
+            if #t>0 then t[#t+1]=tostring(self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false) end
+            return t
+        end)(),"|")
         local alert_changed = self.alert_key ~= alert_key
         self.alert_key=alert_key
         if self:_updateNightTheme() then
-            UIManager:setDirty(self, "full", self.dimen)
+            self:_panelRedraw(true)
         elseif alert_changed then
             self:_panelRedraw()
+        elseif self.page==1 and not self.settings_open then
+            if self:_clockMaintenance(changed) then self:_panelRedraw(true)
+            elseif changed>0 then UIManager:setDirty(self,"ui",region) end
+            self:_refreshClockStatus(os.time())
         else
-            UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.time_dimen or self.dimen)
+            self:_panelRedraw()
         end
-        UIManager:scheduleIn(61 - tonumber(os.date("%S")), self.autoRefreshTime)
+        schedule(61 - tonumber(os.date("%S")), self.autoRefreshTime)
     end
 
     self.autoRefreshDate = function()
+        if not active() then return end
         logger.dbg("updating date...")
-        local text, icon = self:_getDateString()
-        self.date_band.icon = icon
-        self.date_band:setText(text)
         UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.date_dimen or self.dimen)
-        UIManager:scheduleIn(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
+        schedule(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
     end
 
     self.autoCheckBatteryLevel = function()
-        logger.dbg("checking battery level...")
-        if self.bat_info_msg then
-            self.bat_info_msg:onTapClose()
-        end
-
+        if not active() then return end
         if Device:hasBattery() then
-            local main_batt_lvl = self.powerd:getCapacity()
-            local is_charging
-            local batt_lvl
-
-            if Device:hasAuxBattery() and self.powerd:isAuxBatteryConnected() then
-                local aux_batt_lvl = self.powerd:getAuxCapacity()
-                is_charging = self.powerd:isAuxCharging()
-                batt_lvl = (main_batt_lvl + aux_batt_lvl) / 2
-            else
-                is_charging = self.powerd:isCharging()
-                batt_lvl = main_batt_lvl
+            local ok,batt_lvl,is_charging=pcall(function()
+                local main=self.powerd:getCapacity()
+                if Device:hasAuxBattery() and self.powerd:isAuxBatteryConnected() then
+                    return (main+self.powerd:getAuxCapacity())/2,self.powerd:isAuxCharging()
+                end
+                return main,self.powerd:isCharging()
+            end)
+            if ok and type(batt_lvl)=="number" and type(is_charging)=="boolean" then
+                if is_charging or batt_lvl>=20 then
+                    closeBatteryWarning()
+                    self.battery_low_warned=false
+                elseif not self.battery_low_warned then
+                    self.battery_low_warned=true
+                    self.bat_info_msg=InfoMessage:new{
+                        text=T("Please recharge your device. Battery level: %1%",batt_lvl)
+                    }
+                    UIManager:show(self.bat_info_msg)
+                end
             end
-
-            if is_charging then
-                logger.dbg("showing battery indicator")
-                local battery_indicator = Notification:new{
-                    text = "⚡" .. batt_lvl .. "%",
-                    face = Font:getFace("cfont", 20),
-                    timeout = BATTERY_CHECK_INTERVAL,
-                }
-                UIManager:show(battery_indicator)
-            end
-
-            if not is_charging and batt_lvl < 20 then
-                self.bat_info_msg = InfoMessage:new{
-                    text = T("Please recharge your device. Battery level: %1%", batt_lvl)
-                }
-                UIManager:show(self.bat_info_msg)
-            end
-
-            if self.panel_open then self:_panelRedraw() end
-            UIManager:scheduleIn(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
+            -- Charging is the normal desk-display state; no persistent overlay.
+            -- The existing header and settings retain battery information.
+            if self.page==1 and not self.settings_open then
+                self:_refreshClockStatus(os.time())
+            elseif self.settings_open then self:_panelRedraw() end
+            schedule(BATTERY_CHECK_INTERVAL,self.autoCheckBatteryLevel)
         end
     end
 
     -- Unschedule refresh functions when the clock closes or the device sleeps.
     self.onCloseWidget = function()
+        if self.refresh_session~=session then return end
+        self.refresh_session=nil
         self.panel_open = false
+        closeBatteryWarning();self.battery_low_warned=false
+        self.covers_fullscreen=false
+        self.visual_arc_cache=nil
+        self:_clearPainterCache()
+        self.visual_partial_ticks=0
+        self.visual_layout_key=nil
+        self.visual_header_key,self.visual_weather_key=nil,nil
         self:_cancelMagicRefresh()
         self:_cancelMagicScan()
         self:_cancelReturnTimer()
@@ -2381,7 +2411,11 @@ function DigitalClock:setupAutoRefreshTime()
         UIManager:unschedule(self.autoCheckBatteryLevel)
     end
     self.onSuspend = function()
+        if not active() then return end
         self.return_suspended = true
+        closeBatteryWarning();self.battery_low_warned=false
+        self:_clearPainterCache()
+        self.visual_arc_cache=nil
         self:_cancelMagicRefresh();self:_invalidateMagicStates()
         self:_cancelMagicScan()
         self:_cancelReturnTimer()
@@ -2392,7 +2426,7 @@ function DigitalClock:setupAutoRefreshTime()
         UIManager:unschedule(self.autoCheckBatteryLevel)
     end
     self.onResume = function()
-        if not self.panel_open then return end
+        if self.refresh_session~=session or not self.panel_open or not self.return_suspended then return end
         self.return_suspended = false
         self:_resetReturnTimer()
         self.wifi_waits = 0
@@ -2402,17 +2436,17 @@ function DigitalClock:setupAutoRefreshTime()
         self.autoRefreshDate()
         self.autoCheckBatteryLevel()
         self:_startMagicRefresh()
+        self:_panelRedraw(true)
     end
 
     -- Preserve the original minute, midnight and battery-check schedules.
-    UIManager:scheduleIn(61 - tonumber(os.date("%S")), self.autoRefreshTime)
-    UIManager:scheduleIn(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
-    UIManager:scheduleIn(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
+    schedule(61 - tonumber(os.date("%S")), self.autoRefreshTime)
+    schedule(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
+    schedule(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
 end
 
 function DigitalClock:onTapClose()
     if not self.panel_open then return end
-    self:_startAutoSuspend()
     UIManager:close(self)
     return true
 end
@@ -2423,7 +2457,7 @@ function DigitalClock:onShowDigitalClock()
     DigitalClock:showClock()
 end
 
--- Integrated screen preview. The original clock remains its own widget tree.
+-- Integrated screen forecast model.
 function DigitalClock:_parseForecast(payload, stamp)
     -- Validate the complete serialized forecast before replacing the last good one.
     if type(payload)~="string" or #payload>65536 then return false end
@@ -2499,7 +2533,67 @@ local function ksdFace(size,bold)
     end
     return Font:getFace("cfont",size),bold or false
 end
-local function panelPainter(bb,ox,oy,w,h)
+-- Compose only the visible portions of the seven opaque arcs over the
+-- already white display. Leftmost arc has priority, as in V1.6.0.
+-- Cache one screen size. Merge adjacent rows with identical physical bounds.
+local function compileClockArcs(w,h,include_white)
+    local sx,sy=w/1024,h/758
+    local runs,previous={},{}
+    local ww,rr,y0,hh=342,165,100,440
+    for j=0,hh-1 do
+        local top,bottom=math.floor((y0+j)*sy),math.floor((y0+j+1)*sy)
+        if bottom>top then
+            local dy=j<rr and rr-j-0.5 or j>=hh-rr and j-(hh-rr)+0.5 or 0
+            local d=rr-math.sqrt(math.max(0,rr*rr-dy*dy))
+            local covered=0
+            for i=1,7 do
+                local xx=58+(i-1)*100
+                local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
+                local a,b=math.floor((xx+d)*sx),math.floor((xx+d+(ww-2*d))*sx)
+                if b>a then
+                    local left=math.max(a,covered)
+                    covered=math.max(covered,b)
+                    if b>left and (level<15 or include_white) then
+                        local prev=previous[i]
+                        if prev and prev.x==left and prev.w==b-left and prev.level==level and prev.y+prev.h==top then
+                            prev.h=bottom-prev.y
+                        else
+                            prev={x=left,y=top,w=b-left,h=bottom-top,level=level}
+                            runs[#runs+1]=prev
+                            previous[i]=prev
+                        end
+                    else
+                        previous[i]=nil
+                    end
+                else
+                    previous[i]=nil
+                end
+            end
+        end
+    end
+    return runs
+end
+-- Cache only small text layouts; bound retained objects regardless of uptime.
+local PAINTER_TEXT_LIMIT=32
+local function cachedPanelText(cache,key,build)
+    cache.tick=cache.tick+1
+    local entry=cache.texts[key]
+    if entry then entry.used=cache.tick;return entry.widget,entry.measure,true end
+    local widget,measure=build()
+    if cache.count>=PAINTER_TEXT_LIMIT then
+        local oldest,age
+        for k,v in pairs(cache.texts) do
+            if not age or v.used<age then oldest,age=k,v.used end
+        end
+        cache.texts[oldest].widget:free()
+        cache.texts[oldest]=nil
+        cache.count=cache.count-1
+    end
+    cache.texts[key]={widget=widget,measure=measure,used=cache.tick}
+    cache.count=cache.count+1
+    return widget,measure,false
+end
+local function panelPainter(bb,ox,oy,w,h,cache)
     local sx,sy=w/1024,h/758
     local black,white=Blitbuffer.COLOR_BLACK,Blitbuffer.COLOR_WHITE
     local function rect(x,y,rw,rh,c)
@@ -2507,9 +2601,8 @@ local function panelPainter(bb,ox,oy,w,h)
         local x1,y1=math.floor((x+rw)*sx),math.floor((y+rh)*sy)
         if x1>x0 and y1>y0 then bb:paintRect(ox+x0,oy+y0,x1-x0,y1-y0,c or black) end
     end
-    -- Reuse identical corner geometry only within this paint pass.
-    -- No retained widgets or framebuffer allocations.
-    local corners={}
+    -- Radii are bounded by the fixed layouts, and keyed only by integer radius.
+    local corners=cache.corners
     local function roundfill(x,y,rw,rh,r,c)
         r=math.floor(math.min(r,rw/2,rh/2))
         if r<1 then rect(x,y,rw,rh,c);return end
@@ -2533,21 +2626,31 @@ local function panelPainter(bb,ox,oy,w,h)
         if not filled then roundfill(x+2,y+2,rw-4,rh-4,math.max(0,r-2),white) end
     end
     local function text(v,x,y,rw,rh,sz,bold,align,invert)
-        local widget,measure
+        local value=tostring(v or "—")
         sz=math.max(9,math.floor(sz*math.min(sx,sy)))
-        repeat
-            if widget then widget:free() end
-            local face,weight=ksdFace(sz,bold)
-            widget=TextWidget:new{text=tostring(v or "—"),face=face,bold=weight,padding=0,fgcolor=invert and white or black}
-            measure=widget:getSize()
-            if (measure.w<=rw*sx and measure.h<=rh*sy) or sz<=9 then break end
-            sz=math.max(9,sz-math.max(1,math.floor(sz*0.045)))
-        until false
+        local function build()
+            local widget,measure
+            repeat
+                if widget then widget:free() end
+                local face,weight=ksdFace(sz,bold)
+                widget=TextWidget:new{text=value,face=face,bold=weight,padding=0,fgcolor=invert and white or black}
+                measure=widget:getSize()
+                if (measure.w<=rw*sx and measure.h<=rh*sy) or sz<=9 then break end
+                sz=math.max(9,sz-math.max(1,math.floor(sz*0.045)))
+            until false
+            return widget,measure
+        end
+        local retain=#value<=128
+        local widget,measure
+        if retain then
+            local key=table.concat({rw,rh,sz,bold and 1 or 0,invert and 1 or 0,value},"\0")
+            widget,measure=cachedPanelText(cache,key,build)
+        else widget,measure=build() end
         local offset=align=="left" and 0 or align=="right" and (rw*sx-measure.w) or (rw*sx-measure.w)/2
         if measure.w<=rw*sx and measure.h<=rh*sy then
             widget:paintTo(bb,ox+math.floor(x*sx+offset),oy+math.floor(y*sy+(rh*sy-measure.h)/2))
         end
-        widget:free()
+        if not retain then widget:free() end
     end
     local function icon(name,x,y,size,invert)
         local rows=ICONS[name] or ICONS.unknown
@@ -2623,7 +2726,13 @@ local MAGIC_LAYOUT={
 function DigitalClock:_paintDisplay(bb,x,y)
     if not self.panel_open or not self[1] then return end
     self.dimen.x,self.dimen.y=x,y
-    local rect,frame,text,icon,dot,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h)
+    local cache=self.visual_painter_cache
+    if not cache or cache.w~=self.dimen.w or cache.h~=self.dimen.h then
+        self:_clearPainterCache()
+        cache={w=self.dimen.w,h=self.dimen.h,texts={},corners={},count=0,tick=0}
+        self.visual_painter_cache=cache
+    end
+    local rect,frame,text,icon,dot,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h,cache)
     local white,black=Blitbuffer.COLOR_WHITE,Blitbuffer.COLOR_BLACK
     local pale,edge=panelGray(14),panelGray(11)
     local function line(x,y,w) rect(x,y,w,1,edge) end
@@ -2716,7 +2825,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.6.0",870,710,121,36,19,false,"right")
+        text("V1.7.0",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -2728,21 +2837,19 @@ function DigitalClock:_paintDisplay(bb,x,y)
         if percent then rect(878,28,27*math.max(0,math.min(100,percent))/100,12) end
         text(charge,920,12,71,43,24,false,"right")
         if self:_wifiConnected()~=true then rect(814,34,37,2) end
-        -- Wallpaper-inspired upper arcs, fading to the white background using
-        -- discrete gray levels. No alpha buffers or images are allocated.
-        local palette={};for k=11,15 do palette[k]=panelGray(k) end
-        for i=7,1,-1 do
-            local xx=58+(i-1)*100
-            local ww=342;local rr=165;local y0=100;local hh=440
-            for j=0,hh-1 do
-                local dy=j<rr and rr-j-0.5 or j>=hh-rr and j-(hh-rr)+0.5 or 0
-                local d=rr-math.sqrt(math.max(0,rr*rr-dy*dy))
-                local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
-                rect(xx+d,y0+j,ww-2*d,1,palette[level] or white)
-            end
+        -- Cache merged scanlines rather than recomputing 3080 rows on each repaint.
+        local cache=self.visual_arc_cache
+        if not cache or cache.w~=self.dimen.w or cache.h~=self.dimen.h then
+            local ok,color=pcall(function() return Blitbuffer.Color8(255) end)
+            cache={w=self.dimen.w,h=self.dimen.h,runs=compileClockArcs(self.dimen.w,self.dimen.h,not(ok and color)),palette={}}
+            for k=11,15 do cache.palette[k]=panelGray(k) end
+            self.visual_arc_cache=cache
+        end
+        for _,run in ipairs(cache.runs) do
+            bb:paintRect(x+run.x,y+run.y,run.w,run.h,cache.palette[run.level] or white)
         end
         local hm=os.date("%H%M")
-        for i,xx in ipairs({56,270,546,760}) do
+        for i,xx in ipairs(CLOCK_CARD_X) do
             outline(xx,226,207,306,42,3,black)
             text(hm:sub(i,i),xx+5,228,197,300,252,true)
         end
@@ -2879,8 +2986,13 @@ function DigitalClock:paintTo(bb,x,y)
     end
 end
 
-function DigitalClock:_panelRedraw()
-    UIManager:setDirty(self,"ui",self.dimen)
+function DigitalClock:_panelRedraw(force_full)
+    if not self.panel_open then return end
+    local key=tostring(self.page)..":"..tostring(self.settings_open)..":"..tostring(self.night_active)
+    local full=force_full or self.visual_layout_key~=key
+    self.visual_layout_key=key
+    if full then self.visual_partial_ticks=0 end
+    UIManager:setDirty(self,full and "full" or "ui",self.dimen)
 end
 function DigitalClock:onPanelSwipe(_,ges)
     if not self.panel_open then return end
@@ -3044,11 +3156,7 @@ function DigitalClock:onPanelTap(_,ges)
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then self:_startMagicRefresh() end
     self:_resetReturnTimer()
-    if self:_updateNightTheme() then
-        UIManager:setDirty(self,"full",self.dimen)
-    else
-        self:_panelRedraw()
-    end
+    self:_panelRedraw(self:_updateNightTheme())
     return true
 end
 
