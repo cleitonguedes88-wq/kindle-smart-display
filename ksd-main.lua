@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.7.0 (base V1.6.0; performance candidate).
+-- Kindle Smart Display — V1.7.1 (base V1.7.0; physical validation candidate).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -941,10 +941,15 @@ function DigitalClock:_invalidateMagicStates()
         l.status=self.magic_registry and self.magic_registry[tostring(i)] and "A consultar" or "Toque para cadastrar"
     end
 end
+-- A read pass is independent of the serialized, authorized write operation.
+function DigitalClock:_cancelMagicRead()
+    if self.magic_refresh then UIManager:unschedule(self.magic_refresh);self.magic_refresh=nil end
+    for _,pending in pairs(self.magic_refresh_jobs or {}) do closeMagicQuery(pending.job) end
+    self.magic_refresh_jobs=nil
+end
 function DigitalClock:_cancelMagicRefresh()
     self:_cancelMagicOperation()
-    if self.magic_refresh then UIManager:unschedule(self.magic_refresh);self.magic_refresh=nil end
-    closeMagicQuery(self.magic_refresh_query);self.magic_refresh_query=nil
+    self:_cancelMagicRead()
 end
 function DigitalClock:_magicVisible()
     return self.panel_open and not self.return_suspended and self.page==2 and not self.settings_open
@@ -966,9 +971,14 @@ function DigitalClock:_applyMagicReading(i,state,err)
     end
 end
 local magicPowerIdentity
+-- Poll at most three independent read-only sockets on the same scheduler tick.
+-- A disconnected controller no longer delays discovery of the other two.
+local function magicDisplayKey(light)
+    return tostring(light.on)..":"..tostring(light.level)..":"..(light.on==nil and (light.status or "") or "")
+end
 function DigitalClock:_startMagicRefresh(preserve)
-    if self.magic_operation then return end
-    self:_cancelMagicRefresh()
+    if self.magic_operation or self.magic_wizard then return end
+    self:_cancelMagicRead()
     self:_cancelMagicScan()
     if not self:_magicVisible() then return end
     local previous_scene=preserve and self.scene or 0
@@ -982,57 +992,77 @@ function DigitalClock:_startMagicRefresh(preserve)
         self.magic_status="Wi-Fi indisponível";self:_panelRedraw();return
     end
     self.magic_status="Consultando estados"
-    local index,good=0,0
-    local entry
+    local jobs,registry={},{}
+    local remaining,good=0,0
+    local opened=false
+    for i=1,3 do registry[i]=self.magic_registry[tostring(i)] end
+    self.magic_refresh_jobs=jobs
     local callback
     callback=function()
-        if self.magic_refresh~=callback then return end
-        if not self:_magicVisible() or not self:_magicOnline() then
-            self:_cancelMagicRefresh();self:_invalidateMagicStates();self.scene=0;self.magic_status="Consulta interrompida"
-            if self:_magicVisible() then self:_panelRedraw() end
-            return
+        if self.magic_refresh~=callback or self.magic_refresh_jobs~=jobs then return end
+        if not self:_magicVisible() then self:_cancelMagicRead();return end
+        local canceled
+        if not self:_magicOnline() then canceled="Consulta interrompida" end
+        for i=1,3 do
+            if self.magic_registry[tostring(i)]~=registry[i] then canceled="Cadastro alterado";break end
         end
-        local state,err
-        if self.magic_refresh_query then
-            if self.magic_registry[tostring(index)]~=entry then
-                self:_cancelMagicRefresh();self:_invalidateMagicStates();self.scene=0
-                self.magic_status="Cadastro alterado";self:_panelRedraw();return
-            end
-            local done
-            done,state,err=pollMagicQuery(self.magic_refresh_query)
-            if not done then UIManager:scheduleIn(0.10,callback);return end
-            self.magic_refresh_query=nil
-            if state and state.model==0x33 then
-                local verified,why=magicPowerIdentity(entry)
-                if not verified then state=nil;err=why end
-            end
-        else
-            repeat index=index+1 until index>3 or self.magic_registry[tostring(index)]
-            if index>3 then
-                self.magic_refresh=nil
-                self.scene=(previous_scene~=0 and self:_magicSceneStillMatches(previous_scene)) and previous_scene or 0
-                self.magic_status=good.."/3 OK · "..(good==3 and "controle ativo" or good==0 and "indisponível" or "controle parcial")
-                self:_panelRedraw();return
-            end
-            entry=self.magic_registry[tostring(index)]
-            if magicMAC(entry.mac) then
-                self.magic_refresh_query,err=beginMagicQuery(entry.ip,2.5)
-                if self.magic_refresh_query then UIManager:scheduleIn(0.05,callback);return end
-            else err="MAC ausente. Recadastre a fita." end
+        if canceled then
+            self:_cancelMagicRead();self:_invalidateMagicStates();self.scene=0
+            self.magic_status=canceled;self:_panelRedraw();return
         end
-        self:_applyMagicReading(index,state,err)
-        if state and state.model==0x33 then
-            good=good+1
-        elseif not magicMAC(entry.mac) then
-            self.lights[index].status="Recadastre MAC"
-        elseif err=="MAC não confirmado. Confira IP e recadastre." or err=="Rede local diferente" then
-            self.lights[index].status="Identidade não confirmada"
+        if not opened then
+            -- Start deadlines after the first panel refresh, not before the
+            -- E-Ink navigation waveform has had time to run.
+            opened=true
+            for i=1,3 do
+                local entry=registry[i]
+                if entry then
+                    local job,err
+                    if magicMAC(entry.mac) then job,err=beginMagicQuery(entry.ip,2.5)
+                    else err="MAC ausente. Recadastre a fita." end
+                    jobs[i]={job=job,entry=entry,error=err}
+                    remaining=remaining+1
+                end
+            end
         end
-        self:_panelRedraw()
+        local changed={}
+        for i=1,3 do
+            local pending=jobs[i]
+            if pending then
+                local done,state,err=true,nil,pending.error
+                if pending.job then done,state,err=pollMagicQuery(pending.job) end
+                if done then
+                    closeMagicQuery(pending.job);jobs[i]=nil;remaining=remaining-1
+                    if state and state.model==0x33 then
+                        local verified,why=magicPowerIdentity(pending.entry)
+                        if not verified then state=nil;err=why end
+                    end
+                    local before=magicDisplayKey(self.lights[i])
+                    self:_applyMagicReading(i,state,err)
+                    if state and state.model==0x33 then good=good+1
+                    elseif not magicMAC(pending.entry.mac) then self.lights[i].status="Recadastre MAC"
+                    elseif err=="MAC não confirmado. Confira IP e recadastre." or err=="Rede local diferente" then
+                        self.lights[i].status="Identidade não confirmada"
+                    end
+                    if before~=magicDisplayKey(self.lights[i]) then changed[#changed+1]=i end
+                end
+            end
+        end
+        if remaining==0 then
+            self.magic_refresh=nil;self.magic_refresh_jobs=nil
+            local scene=self.scene
+            self.scene=(previous_scene~=0 and self:_magicSceneStillMatches(previous_scene)) and previous_scene or 0
+            self.magic_status=good.."/3 OK · "..(good==3 and "controle ativo" or good==0 and "indisponível" or "controle parcial")
+            self:_redrawMagicReadings(changed,"flashui",scene~=self.scene);return
+        end
+        if #changed>0 then self:_redrawMagicReadings(changed,nil,false) end
         UIManager:scheduleIn(0.05,callback)
     end
     self.magic_refresh=callback
-    self:_panelRedraw();UIManager:scheduleIn(0.15,callback)
+    -- Entry requests the existing full layout refresh. Readback after a
+    -- command updates only the status strip and changed cards.
+    if preserve then self:_redrawMagicReadings({},"ui",false) else self:_panelRedraw() end
+    UIManager:scheduleIn(0.05,callback)
 end
 
 -- One read-only pass after each completed interaction; never interrupt a wizard or scan.
@@ -1270,13 +1300,24 @@ function DigitalClock:_magicOperationReady(op)
     end
     return true
 end
-function DigitalClock:_startMagicOperation(body)
+function DigitalClock:_startMagicOperation(body,priority_index)
     if self.magic_operation then return end -- no queued or duplicate gestures
     if not self:_magicVisible() or not self:_magicOnline() then
         self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return
     end
-    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp or self.magic_poll then
-        self:_magicSceneNotice("Conclua a consulta ou cadastro primeiro.");return
+    if self.magic_tcp_poll or self.magic_wizard or self.magic_udp or self.magic_poll then
+        self:_magicSceneNotice("Conclua o cadastro primeiro.");return
+    end
+    if self.magic_refresh then
+        local light=priority_index and self.lights[priority_index]
+        if not light or not light.magic_state or type(light.on)~="boolean" then
+            self:_resetReturnTimer()
+            self.magic_status=priority_index and "Aguarde a consulta desta fita." or "Conclua a consulta das fitas primeiro."
+            self:_redrawMagicReadings({},"ui",false);return
+        end
+        -- A confirmed individual target may preempt only read-only polling.
+        -- The operation still checks identity and fresh state before any write.
+        self:_cancelMagicRead()
     end
     local op={registry={}}
     for i=1,3 do op.registry[i]=self.magic_registry[tostring(i)] end
@@ -1690,11 +1731,11 @@ function DigitalClock:_controlMagicGroupBody(action)
 end
 
 function DigitalClock:_toggleMagicPower(i)
-    self:_startMagicOperation(function() self:_toggleMagicPowerBody(i) end)
+    self:_startMagicOperation(function() self:_toggleMagicPowerBody(i) end,i)
 end
 
 function DigitalClock:_adjustMagicBrightness(i,delta)
-    self:_startMagicOperation(function() self:_adjustMagicBrightnessBody(i,delta) end)
+    self:_startMagicOperation(function() self:_adjustMagicBrightnessBody(i,delta) end,i)
 end
 
 function DigitalClock:_captureMagicScene(index)
@@ -1715,6 +1756,7 @@ function DigitalClock:_showMagicControls(index)
     if self.magic_tcp_poll then
         self:_cancelMagicTCPScan();self:_resetReturnTimer();self:_panelRedraw();self:_refreshMagicAfterInteraction();return
     end
+    self:_cancelMagicRead()
     local ButtonDialog=require("ui/widget/buttondialog")
     local dialog
     local function close()
@@ -2723,6 +2765,22 @@ local MAGIC_LAYOUT={
     scenes={{index=1,icon="ksd_bed"},{index=3,icon="sun"},{index=2,icon="book"},{index=4,icon="moon"}},
     scene={x=542,y=454,w=105,step=113,h=149},
 }
+function DigitalClock:_redrawMagicReadings(changed,status_mode,scene_changed)
+    if not self:_magicVisible() then return end
+    local sx,sy=self.dimen.w/1024,self.dimen.h/758
+    local function dirty(mode,x,y,w,h)
+        local x0,y0=math.floor(x*sx),math.floor(y*sy)
+        local x1,y1=math.ceil((x+w)*sx),math.ceil((y+h)*sy)
+        UIManager:setDirty(self,mode,Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0})
+    end
+    local d=MAGIC_LAYOUT.device
+    if #changed>0 then
+        local first,last=changed[1],changed[#changed]
+        dirty("ui",d.x,d.y+(first-1)*d.step,d.w,(last-first)*d.step+d.h)
+    end
+    if scene_changed then dirty("ui",540,450,452,157) end
+    if status_mode then dirty(status_mode,496,655,499,44) end
+end
 function DigitalClock:_paintDisplay(bb,x,y)
     if not self.panel_open or not self[1] then return end
     self.dimen.x,self.dimen.y=x,y
@@ -2825,7 +2883,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.7.0",870,710,121,36,19,false,"right")
+        text("V1.7.1",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -3003,7 +3061,9 @@ function DigitalClock:onPanelSwipe(_,ges)
     elseif not self.settings_open and dir=="west" then self.page=self.page%4+1
     elseif not self.settings_open and dir=="east" then self.page=(self.page+2)%4+1 end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
-    elseif not was_visible then self:_startMagicRefresh() end
+    elseif not was_visible then
+        self:_resetReturnTimer();self:_startMagicRefresh();return true
+    end
     self:_resetReturnTimer()
     self:_panelRedraw();return true
 end
@@ -3154,7 +3214,9 @@ function DigitalClock:onPanelTap(_,ges)
         self:_refreshMagicAfterInteraction()
     end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
-    elseif not was_visible then self:_startMagicRefresh() end
+    elseif not was_visible then
+        self:_resetReturnTimer();self:_updateNightTheme();self:_startMagicRefresh();return true
+    end
     self:_resetReturnTimer()
     self:_panelRedraw(self:_updateNightTheme())
     return true
