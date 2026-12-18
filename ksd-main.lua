@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.7.1 (base V1.7.0; physical validation candidate).
+-- Kindle Smart Display — V1.7.2 (base V1.7.1; clock composition candidate).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -2285,23 +2285,23 @@ function DigitalClock:_resetReturnTimer()
 end
 
 -- Exact union of changed digit cards, using the approved 1024x758 grid.
-local CLOCK_CARD_X={56,270,546,760}
+local CLOCK_CARD={x={56,270,546,760},y=226,w=207,h=306,r=42}
 function DigitalClock:_updateClockDigits(time_string)
     local previous=self.last_digit_time
     self.last_digit_time=time_string
     local left,right,count
     count=0
-    for i,x in ipairs(CLOCK_CARD_X) do
+    for i,x in ipairs(CLOCK_CARD.x) do
         if not previous or previous:sub(i,i)~=time_string:sub(i,i) then
             left=left or x
-            right=x+207
+            right=x+CLOCK_CARD.w
             count=count+1
         end
     end
     if count==0 then return 0,nil end
     local sx,sy=self.dimen.w/1024,self.dimen.h/758
     local x0,x1=math.floor(left*sx),math.ceil(right*sx)
-    local y0,y1=math.floor(226*sy),math.ceil(532*sy)
+    local y0,y1=math.floor(CLOCK_CARD.y*sy),math.ceil((CLOCK_CARD.y+CLOCK_CARD.h)*sy)
     return count,Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0}
 end
 
@@ -2575,9 +2575,25 @@ local function ksdFace(size,bold)
     end
     return Font:getFace("cfont",size),bold or false
 end
+-- The decorative arcs may not enter the clock's quiet zone, including the
+-- colon and narrow card gaps. This is a negative-space clip, not an opaque
+-- card fill: the original panel background shows through in both themes.
+-- The outer corners use the exact same geometry as the existing card outlines.
+local function clockArcQuietSpan(y,sx)
+    local layout=CLOCK_CARD
+    local j=y-layout.y
+    if j<0 or j>=layout.h then return nil end
+    local r=layout.r
+    local dy=j<r and r-j-0.5 or j>=layout.h-r and j-(layout.h-r)+0.5 or 0
+    local inset=r-math.sqrt(math.max(0,r*r-dy*dy))
+    return math.floor((layout.x[1]+inset)*sx),
+        math.floor((layout.x[#layout.x]+layout.w-inset)*sx)
+end
+
 -- Compose only the visible portions of the seven opaque arcs over the
 -- already white display. Leftmost arc has priority, as in V1.6.0.
 -- Cache one screen size. Merge adjacent rows with identical physical bounds.
+-- Clip BEFORE caching so repaint and clock minute ticks need no extra masks.
 local function compileClockArcs(w,h,include_white)
     local sx,sy=w/1024,h/758
     local runs,previous={},{}
@@ -2587,28 +2603,32 @@ local function compileClockArcs(w,h,include_white)
         if bottom>top then
             local dy=j<rr and rr-j-0.5 or j>=hh-rr and j-(hh-rr)+0.5 or 0
             local d=rr-math.sqrt(math.max(0,rr*rr-dy*dy))
+            local clear_left,clear_right=clockArcQuietSpan(y0+j,sx)
             local covered=0
             for i=1,7 do
                 local xx=58+(i-1)*100
                 local level=math.min(15,14-math.floor((i-1)/2)+math.floor(j/90))
                 local a,b=math.floor((xx+d)*sx),math.floor((xx+d+(ww-2*d))*sx)
-                if b>a then
-                    local left=math.max(a,covered)
-                    covered=math.max(covered,b)
-                    if b>left and (level<15 or include_white) then
-                        local prev=previous[i]
-                        if prev and prev.x==left and prev.w==b-left and prev.level==level and prev.y+prev.h==top then
+                local left=math.max(a,covered)
+                if b>a then covered=math.max(covered,b) end
+                -- An arc row can yield at most two visible segments. Keep
+                -- independent vertical merge slots for either side.
+                for part=1,2 do
+                    local lo,hi=left,b
+                    if part==1 then
+                        if clear_left then hi=math.min(hi,clear_left) end
+                    elseif clear_right then lo=math.max(lo,clear_right)
+                    else hi=lo end
+                    local slot=(i-1)*2+part
+                    if b>a and hi>lo and (level<15 or include_white) then
+                        local prev=previous[slot]
+                        if prev and prev.x==lo and prev.w==hi-lo and prev.level==level and prev.y+prev.h==top then
                             prev.h=bottom-prev.y
                         else
-                            prev={x=left,y=top,w=b-left,h=bottom-top,level=level}
-                            runs[#runs+1]=prev
-                            previous[i]=prev
+                            prev={x=lo,y=top,w=hi-lo,h=bottom-top,level=level}
+                            runs[#runs+1]=prev;previous[slot]=prev
                         end
-                    else
-                        previous[i]=nil
-                    end
-                else
-                    previous[i]=nil
+                    else previous[slot]=nil end
                 end
             end
         end
@@ -2883,7 +2903,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.7.1",870,710,121,36,19,false,"right")
+        text("V1.7.2",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -2907,8 +2927,8 @@ function DigitalClock:_paintDisplay(bb,x,y)
             bb:paintRect(x+run.x,y+run.y,run.w,run.h,cache.palette[run.level] or white)
         end
         local hm=os.date("%H%M")
-        for i,xx in ipairs(CLOCK_CARD_X) do
-            outline(xx,226,207,306,42,3,black)
+        for i,xx in ipairs(CLOCK_CARD.x) do
+            outline(xx,CLOCK_CARD.y,CLOCK_CARD.w,CLOCK_CARD.h,CLOCK_CARD.r,3,black)
             text(hm:sub(i,i),xx+5,228,197,300,252,true)
         end
         dot(512,337,15,true);dot(512,408,15,true)
