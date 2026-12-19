@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.9.5 (base V1.9.4; selective timed E-Ink refresh).
+-- Kindle Smart Display — V1.9.6 (base V1.9.5; bounded rendering reuse and local runtime metrics).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -726,6 +726,7 @@ function DigitalClock:showClock()
     self.visual_weather_text=WEATHER_CITY .. " | Consultando previsão..."
     self.visual_layout_key="1:false:"..tostring(self.night_active)
     self.visual_painter_cache=nil
+    self.visual_stats={started=os.time(),paints=0,cpu_samples=0,cpu_sum=0,cpu_peak=0}
     self.visual_partial_ticks=0
     self.visual_header_key,self.visual_weather_key=nil,nil
     self.visual_forecast_tick_key=nil
@@ -3274,7 +3275,24 @@ local function ksdFace(size,bold)
 end
 -- Cache only small text layouts; bound retained objects regardless of uptime.
 local PAINTER_TEXT_LIMIT=32
-local function cachedPanelText(cache,key,build)
+local function cachedPanelText(cache,key,build,slot)
+    -- High-density pages retain up to 32 stable slots. A sequential scan of
+    -- more than 32 texts must not evict all reusable layouts every repaint.
+    if slot then
+        local entry=cache.texts[slot]
+        if entry and entry.value==key then return entry.widget,entry.measure,true end
+        local widget,measure=build()
+        if entry then
+            entry.widget:free()
+        elseif cache.count>=PAINTER_TEXT_LIMIT then
+            return widget,measure,false -- transient; caller frees after paint
+        else
+            cache.count=cache.count+1
+        end
+        cache.texts[slot]={widget=widget,measure=measure,value=key}
+        return widget,measure,true
+    end
+    -- Clock and simpler pages continue reusing equal digit/text layouts.
     cache.tick=cache.tick+1
     local entry=cache.texts[key]
     if entry then entry.used=cache.tick;return entry.widget,entry.measure,true end
@@ -3290,7 +3308,7 @@ local function cachedPanelText(cache,key,build)
     end
     cache.texts[key]={widget=widget,measure=measure,used=cache.tick}
     cache.count=cache.count+1
-    return widget,measure,false
+    return widget,measure,true
 end
 local function panelPainter(bb,ox,oy,w,h,cache)
     local sx,sy=w/1024,h/758
@@ -3343,7 +3361,8 @@ local function panelPainter(bb,ox,oy,w,h,cache)
         local widget,measure
         if retain then
             local key=table.concat({rw,rh,sz,bold and 1 or 0,invert and 1 or 0,value},"\0")
-            widget,measure=cachedPanelText(cache,key,build)
+            local slot=cache.slot_mode and table.concat({x,y,rw,rh,sz,bold and 1 or 0,invert and 1 or 0},":") or nil
+            widget,measure,retain=cachedPanelText(cache,key,build,slot)
         else widget,measure=build() end
         local offset=align=="left" and 0 or align=="right" and (rw*sx-measure.w) or (rw*sx-measure.w)/2
         if measure.w<=rw*sx and measure.h<=rh*sy then
@@ -3359,24 +3378,37 @@ local function panelPainter(bb,ox,oy,w,h,cache)
         roundfill(cx-r,cy-r,2*r,2*r,r,black)
         if not filled then roundfill(cx-r+2,cy-r+2,2*r-4,2*r-4,r-2,white) end
     end
-    -- Stroke rounded rectangles without painting the interior (clock cards).
+    -- Identical corner geometry, cached for the fixed layout radii/strokes.
+    -- Preserve the original scanline order and pixel rounding.
     local function outline(x,y,rw,rh,r,stroke,c)
         r=math.floor(math.min(r,rw/2,rh/2))
         stroke=math.min(stroke,r)
         rect(x,y+r,stroke,rh-2*r,c);rect(x+rw-stroke,y+r,stroke,rh-2*r,c)
-        for j=0,rh-1 do
-            if j<r or j>=rh-r then
-            local dy=j<r and (r-j-0.5) or j>=rh-r and (j-(rh-r)+0.5) or 0
-            local d=r-math.sqrt(math.max(0,r*r-dy*dy))
-            if j<stroke or j>=rh-stroke then rect(x+d,y+j,rw-2*d,1,c)
-            elseif dy>0 then
-                local ir=r-stroke
-                local inner=dy>=ir and rw/2 or r-math.sqrt(math.max(0,ir*ir-dy*dy))
-                if dy>=ir then rect(x+d,y+j,rw-2*d,1,c)
-                else rect(x+d,y+j,inner-d,1,c);rect(x+rw-inner,y+j,inner-d,1,c) end
+        if r<1 then return end
+        cache.outlines=cache.outlines or {}
+        local key=r..":"..stroke
+        local rows=cache.outlines[key]
+        if not rows then
+            rows={}
+            local ir=r-stroke
+            for j=0,r-1 do
+                local dy=r-j-0.5
+                local d=r-math.sqrt(math.max(0,r*r-dy*dy))
+                local inner
+                if j>=stroke and dy<ir then
+                    inner=r-math.sqrt(math.max(0,ir*ir-dy*dy))
+                end
+                rows[j+1]={d,inner}
             end
-            end
+            cache.outlines[key]=rows
         end
+        local function row(j,offsets)
+            local d,inner=offsets[1],offsets[2]
+            if not inner then rect(x+d,y+j,rw-2*d,1,c)
+            else rect(x+d,y+j,inner-d,1,c);rect(x+rw-inner,y+j,inner-d,1,c) end
+        end
+        for j=0,r-1 do row(j,rows[j+1]) end
+        for j=rh-r,rh-1 do row(j,rows[rh-j]) end
     end
     return rect,frame,text,icon,dot,roundfill,outline
 end
@@ -3443,10 +3475,21 @@ function DigitalClock:_paintDisplay(bb,x,y)
     if not self.panel_open or not self[1] then return end
     self.dimen.x,self.dimen.y=x,y
     local cache=self.visual_painter_cache
+    local layout=self.settings_open and "settings" or tostring(self.page)
+    local slot_mode=self.settings_open or self.page==3 or self.page==4
     if not cache or cache.w~=self.dimen.w or cache.h~=self.dimen.h then
         self:_clearPainterCache()
-        cache={w=self.dimen.w,h=self.dimen.h,texts={},corners={},count=0,tick=0}
+        cache={w=self.dimen.w,h=self.dimen.h,layout=layout,slot_mode=slot_mode,
+            texts={},corners={},outlines={},count=0,tick=0}
         self.visual_painter_cache=cache
+    elseif cache.layout~=layout then
+        -- Keep reusable geometry across pages, and keep the original value
+        -- cache when both pages use it. Slot entries belong to one layout only.
+        if cache.slot_mode or slot_mode then
+            for _,entry in pairs(cache.texts) do entry.widget:free() end
+            cache.texts={};cache.count=0;cache.tick=0
+        end
+        cache.layout,cache.slot_mode=layout,slot_mode
     end
     local rect,frame,text,icon,dot,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h,cache)
     local white,black=Blitbuffer.COLOR_WHITE,Blitbuffer.COLOR_BLACK
@@ -3548,7 +3591,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.9.5",870,710,121,36,19,false,"right")
+        text("V1.9.6",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -3664,7 +3707,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
             icon(iconFor(v[4],v[5]),xx+35,552,40)
             text(unit(v[3],"°"),xx+4,603,102,46,32,true)
         end
-        local rise,set=solarMinutes(os.date("*t"))
+        local rise,set=self:_solarTimes(os.date("*t"))
         local function hm(n) return string.format("%02d:%02d",math.floor(n/60)%24,n%60) end
         weatherNote(34,671,450)
         text("Nascer ~"..hm(rise).." · Pôr ~"..hm(set),490,665,501,30,19,false,"right")
@@ -3740,10 +3783,21 @@ end
 -- Do not toggle Screen night mode or alter KOReader's reader preferences.
 function DigitalClock:paintTo(bb,x,y)
     if not self.panel_open or not self[1] then return end
+    local stats=self.visual_stats
+    local started=stats and os.clock()
     self:_paintDisplay(bb,x,y)
     if self.magic_controls then self:_paintMagicControls(bb,x,y) end
     if self.night_active then
         bb:invertRect(x,y,self.dimen.w,self.dimen.h)
+    end
+    if stats then
+        stats.paints=stats.paints+1
+        local elapsed=os.clock()-started
+        if elapsed>=0 and elapsed<math.huge then
+            stats.cpu_samples=stats.cpu_samples+1
+            stats.cpu_sum=stats.cpu_sum+elapsed
+            stats.cpu_peak=math.max(stats.cpu_peak,elapsed)
+        end
     end
 end
 
@@ -4008,9 +4062,23 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.9.5","Consulta local · nenhum envio pela rede",""}
+    local lines={"Kindle Smart Display V1.9.6","Consulta local · nenhum envio pela rede",""}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
+    local stats=self.visual_stats
+    if stats then
+        local age=os.time()-stats.started
+        lines[#lines+1]="Sessão do painel: "..(age>=0 and string.format("%dh %02dmin",math.floor(age/3600),math.floor(age/60)%60) or "Relógio alterado")
+        lines[#lines+1]="Pinturas concluídas: "..stats.paints
+        if stats.cpu_samples>0 then
+            lines[#lines+1]=string.format("CPU por pintura (média/pico): %.1f / %.1f ms",1000*stats.cpu_sum/stats.cpu_samples,1000*stats.cpu_peak)
+        else lines[#lines+1]="CPU por pintura: Sem amostras" end
+        local cache=self.visual_painter_cache
+        lines[#lines+1]="Textos retidos: "..(cache and cache.count or 0).."/"..PAINTER_TEXT_LIMIT
+        lines[#lines+1]="Tempo de CPU não inclui a atualização física E-Ink."
+        lines[#lines+1]="A sessão reinicia ao reabrir o painel; não certifica disponibilidade contínua."
+        lines[#lines+1]=""
+    end
     local status={}
     if type(loader)=="table" then
         for _,group in ipairs({{"enabled_plugins","Habilitado"},{"disabled_plugins","Desabilitado"}}) do
