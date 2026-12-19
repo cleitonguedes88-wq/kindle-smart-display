@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.9.0 (base V1.8.0; local Wake-on-LAN device panel).
+-- Kindle Smart Display — V1.9.1 (base V1.9.0; Wake-on-LAN UDP compatibility).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -1501,19 +1501,42 @@ function DigitalClock:_sendWol()
     local now=os.time()
     if self.wol_last_send and now>=self.wol_last_send and now-self.wol_last_send<3 then return end
     self:_cancelWolProbe()
-    local udp
-    local ok=pcall(function()
+    local udp,stage
+    self.wol_last_send=now
+    local ok,err=pcall(function()
+        stage="Abrir"
         local socket=require("socket")
         udp=assert(socket.udp())
+        -- LuaSocket builds with lazy socket creation need an explicit IPv4
+        -- bind before SO_BROADCAST. Same ordering as Magic Home discovery.
+        stage="Vincular"
+        assert(udp:setsockname("0.0.0.0",0))
+        stage="Tempo"
         assert(udp:settimeout(0))
+        stage="Broadcast"
         assert(udp:setoption("broadcast",true))
-        assert(udp:sendto(packet,route.prefix.."255",9)==#packet)
+        stage="Enviar"
+        local sent,why=udp:sendto(packet,route.prefix.."255",9)
+        if sent==nil then
+            -- Only a definite transport refusal permits one local fallback.
+            -- Limited broadcast cannot be forwarded by a router.
+            local current=self:_wolRoute()
+            assert(current and current.iface==route.iface and current.prefix==route.prefix,
+                "Rede mudou")
+            stage="Envio alternativo"
+            sent,why=udp:sendto(packet,"255.255.255.255",9)
+        end
+        -- UDP datagrams are atomic. LuaSocket releases document a success
+        -- sentinel of 1; other builds report the number of bytes sent.
+        assert(sent==1 or sent==#packet,why or "Resultado de envio inválido")
     end)
     if udp then pcall(udp.close,udp) end
     if ok then
-        self.wol_last_send=now
         self:_wolStatus("Comando enviado · "..os.date("%H:%M"))
-    else self:_wolStatus("Falha no envio local") end
+    else
+        logger.warn("Kindle Smart Display: Wake-on-LAN UDP failed",stage,err)
+        self:_wolStatus("Falha UDP · "..(stage or "Inicializar"))
+    end
 end
 
 function DigitalClock:_verifyWol()
@@ -3280,7 +3303,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.9.0",870,710,121,36,19,false,"right")
+        text("V1.9.1",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
