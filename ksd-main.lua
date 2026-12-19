@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.9.2 (base V1.9.1; automatic local device status).
+-- Kindle Smart Display — V1.9.3 (base V1.9.2; stability and local diagnostics).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -26,7 +26,7 @@ local TextWidget = require("ui/widget/textwidget")
 local Widget = require("ui/widget/widget")
 local UIManager = require("ui/uimanager")
 
-local BATTERY_CHECK_INTERVAL = 2 * 3600 -- 2 hours
+local BATTERY_CHECK_INTERVAL = 15 * 60 -- Check for unexpected loss of power.
 
 
 -- City-level forecast; change these three values together for another city.
@@ -129,31 +129,29 @@ local function holidayName(now)
 end
 
 -- Executed only in a child process, not in the clock's UI loop.
+-- Fixed, locally authored URLs only. Same verified HTTPS curl pattern as OTA.
+-- Runs in the bounded read worker, never on the UI thread. No redirects,
+-- proxy/user config, certificate bypass or arbitrary command arguments.
+local function fetchClimateBody(url,limit)
+    if type(url)~="string" or not url:match("^https://[%w%.%-/%%?&=_%,]+$") then return nil end
+    if limit~=256*1024 and limit~=4*1024*1024 then return nil end
+    local cmd="curl -q --noproxy '*' --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 15 --max-filesize "..limit..
+        " --fail --silent --show-error --output - --write-out '\nKSD_HTTP:%{http_code}\n' '"..url.."' 2>/dev/null; printf 'KSD_EXIT:%s\\n' $?"
+    local pipe=io.popen(cmd,"r")
+    if not pipe then return nil end
+    local data=pipe:read(limit+101) or ""
+    pipe:close()
+    if #data>limit+100 then return nil end
+    local body,http,status=data:match("^(.*)\nKSD_HTTP:(%d%d%d)\nKSD_EXIT:(%d+)\n$")
+    if not body or #body==0 or #body>limit or http~="200" or status~="0" then return nil end
+    return body
+end
+
 local function fetchWeather()
-    local https = require("ssl.https")
-    local socketutil = require("socketutil")
     local JSON = require("json")
-    local chunks, total, rejected = {}, 0, false
-    socketutil:set_timeout(5, 12)
-    local ok, result, status = pcall(https.request, {
-        url = WEATHER_URL,
-        method = "GET",
-        sink = function(chunk, err)
-            if err then rejected = true; return nil, err end
-            if chunk then
-                total = total + #chunk
-                if total > 256 * 1024 then
-                    rejected = true
-                    return nil, "weather response too large"
-                end
-                chunks[#chunks+1] = chunk
-            end
-            return 1
-        end,
-    })
-    socketutil:reset_timeout()
-    if not ok or not result or rejected or tonumber(status) ~= 200 then return nil end
-    local result = JSON.decode(table.concat(chunks), JSON.decode.simple)
+    local body=fetchClimateBody(WEATHER_URL,256*1024)
+    if not body then return nil end
+    local result = JSON.decode(body, JSON.decode.simple)
     if type(result) ~= "table" then return nil end
     local current, daily = result.current, result.daily
     if type(current) ~= "table" or type(daily) ~= "table"
@@ -250,18 +248,10 @@ local function parseINMET(body,now)
     return table.concat(lines,"\n")
 end
 local function fetchAlerts()
-    local https=require("ssl.https")
-    local socketutil=require("socketutil")
     local JSON=require("json")
-    local chunks,total={},0
-    socketutil:set_timeout(5,12)
-    local ok,_,status=pcall(https.request,{url=ALERT_URL,method="GET",headers={["user-agent"]="KindleSmartDisplay/1.0",["accept"]="application/json"},sink=function(chunk,err)
-        if chunk then total=total+#chunk; if total>4*1024*1024 then return nil,"response too large" end; chunks[#chunks+1]=chunk end
-        return 1
-    end})
-    socketutil:reset_timeout()
-    if not ok or tonumber(status)~=200 then return nil end
-    return parseINMET(JSON.decode(table.concat(chunks),JSON.decode.simple),os.date("%Y%m%d%H%M"))
+    local body=fetchClimateBody(ALERT_URL,4*1024*1024)
+    if not body then return nil end
+    return parseINMET(JSON.decode(body,JSON.decode.simple),os.date("%Y%m%d%H%M"))
 end
 
 local DigitalClock = InputContainer:new{
@@ -333,6 +323,9 @@ function DigitalClock:_getDateString()
 end
 
 function DigitalClock:_pauseAutoSuspend()
+    if not self.suspend_prior then
+        self.suspend_prior={pause=PluginShare.pause_auto_suspend,keepalive=PluginShare.keepalive}
+    end
     if Device:isCervantes() or Device:isKobo() then
         PluginShare.pause_auto_suspend = true
     elseif Device:isKindle() then
@@ -345,12 +338,15 @@ function DigitalClock:_pauseAutoSuspend()
 end
 
 function DigitalClock:_startAutoSuspend()
+    local prior=self.suspend_prior
+    self.suspend_prior=nil
+    if not prior then return end
     if Device:isCervantes() or Device:isKobo() then
-        PluginShare.pause_auto_suspend = false
+        if PluginShare.pause_auto_suspend==true then PluginShare.pause_auto_suspend=prior.pause end
     elseif Device:isKindle() then
-        PluginShare.pause_auto_suspend = false
-        PluginShare.keepalive = false
-        os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0")
+        if PluginShare.pause_auto_suspend==true then PluginShare.pause_auto_suspend=prior.pause end
+        if PluginShare.keepalive==true then PluginShare.keepalive=prior.keepalive end
+        if not prior.pause and not prior.keepalive then os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0") end
     else
         logger.warn("pause suspend not supported on this device")
     end
@@ -757,18 +753,114 @@ function DigitalClock:_setWeatherText(text, code)
     local first, second = text:match("^(.-) | Mín (.*)$")
     if first then text = first .. "\nMín. " .. second:gsub("Máx ", "Máx. ") end
     self.visual_weather_text=text
-    UIManager:setDirty(self,"ui",(self.page==1 and not self.settings_open) and self.weather_dimen or self.dimen)
+    if self.settings_open then return end
+    if self.page==1 then UIManager:setDirty(self,"ui",self.weather_dimen)
+    elseif self.page==3 or self.page==4 then UIManager:setDirty(self,"ui",self.dimen) end
+end
+
+-- The OTA installer has its own independent worker and is never terminated here.
+-- These are read-only climate/alert/ICMP jobs. Poll the pipe while the child is alive,
+-- validate its complete frame, and reap with WNOHANG; no blocking waits on the UI thread.
+function DigitalClock:_startReadWorker(kind, fn, limit)
+    self.read_workers=self.read_workers or {}
+    if self.read_workers[kind] then return false end
+    local ok,ffi,bit=pcall(function()
+        require("ffi/posix")
+        return require("ffi"),require("bit")
+    end)
+    if not ok then return false end
+    local C=ffi.C
+    local launched,pid,fd=pcall(ffiUtil.runInSubProcess,function(_,write_fd)
+        local pass,res=pcall(fn)
+        if not pass or type(res)~="string" or #res>limit then res="ERROR" end
+        ffiUtil.writeToFD(write_fd,tostring(#res)..":"..res,true)
+    end,true)
+    if not launched or type(pid)~="number" or pid<=1 or type(fd)~="number" or fd<0 then return false end
+    local job={pid=pid,fd=fd,ffi=ffi,C=C,limit=limit+16,parts={},size=0}
+    self.read_workers[kind]=job
+    local configured=pcall(function()
+        local flags=tonumber(C.fcntl(fd,C.F_GETFL))
+        assert(flags>=0 and C.fcntl(fd,C.F_SETFL,ffi.cast("int",bit.bor(flags,C.O_NONBLOCK)))==0)
+        job.buffer=ffi.new("char[4096]")
+        job.status=ffi.new("int[1]")
+    end)
+    if not configured then self:_retireReadWorker(kind);return false end
+    return pid,fd
+end
+
+function DigitalClock:_retireReadWorker(kind)
+    local job=self.read_workers and self.read_workers[kind]
+    if not job or job.retired then return end
+    job.retired=true
+    if job.fd then pcall(job.C.close,job.fd);job.fd=nil end
+    job.parts=nil
+    local function reap()
+        if self.read_workers[kind]~=job then return end
+        -- A PID is never signalled once collected. The individual signal also
+        -- covers cancellation before the forked child creates its process group.
+        local ok,r,err=pcall(function()
+            local st=job.status or job.ffi.new("int[1]")
+            local r=tonumber(job.C.waitpid(job.pid,st,job.C.WNOHANG))
+            return r,job.ffi.errno()
+        end)
+        if job.reaped or (ok and (r==job.pid or (r==-1 and err==10))) then
+            self.read_workers[kind]=nil
+            return
+        end
+        if ok and r==0 and not job.signalled then
+            job.signalled=true
+            pcall(job.C.kill,-job.pid,9)
+            pcall(job.C.kill,job.pid,9)
+        end
+        -- At most one retired job per kind; never pile up new workers.
+        UIManager:scheduleIn(1,reap)
+    end
+    if job.reaped then self.read_workers[kind]=nil else reap() end
+end
+
+function DigitalClock:_pollReadWorker(kind)
+    local job=self.read_workers and self.read_workers[kind]
+    if not job or job.retired then return true,nil end
+    local ok,done,payload=pcall(function()
+        local C,ffi=job.C,job.ffi
+        if not job.eof then
+            -- Bounded work per UI tick, even for a continuously writing process.
+            for _=1,4 do
+                local n=tonumber(C.read(job.fd,job.buffer,4096))
+                local err=ffi.errno()
+                if n==0 then job.eof=true;break end
+                if n<0 then
+                    if err==11 or err==4 then break end -- EAGAIN/EINTR (Linux)
+                    error("pipe read")
+                end
+                job.size=job.size+n
+                assert(job.size<=job.limit)
+                job.parts[#job.parts+1]=ffi.string(job.buffer,n)
+            end
+        end
+        if not job.reaped then
+            local r=tonumber(C.waitpid(job.pid,job.status,C.WNOHANG))
+            local err=ffi.errno()
+            if r==job.pid then job.reaped=true;job.success=tonumber(job.status[0])==0
+            elseif r==-1 and err==10 then job.reaped=true;job.success=false
+            elseif r~=0 and not (r==-1 and err==4) then error("waitpid") end
+        end
+        if not (job.eof and job.reaped) then return false end
+        local raw=table.concat(job.parts)
+        local count,body=raw:match("^(%d+):(.*)$")
+        if not job.success or not count or #count>6 or tonumber(count)~=#body or #body>job.limit-16 then return true,nil end
+        return true,body
+    end)
+    if not ok then self:_retireReadWorker(kind);return true,nil end
+    if done then self:_retireReadWorker(kind);return true,payload end
+    return false
 end
 
 function DigitalClock:_cancelWeather()
     if self.autoRefreshWeather then UIManager:unschedule(self.autoRefreshWeather) end
     if self.pollWeather then UIManager:unschedule(self.pollWeather) end
     if self.weather_pid then
-        if not ffiUtil.isSubProcessDone(self.weather_pid) then
-            ffiUtil.terminateSubProcess(self.weather_pid)
-            ffiUtil.isSubProcessDone(self.weather_pid, true)
-        end
-        pcall(ffiUtil.readAllFromFD, self.weather_fd)
+        self:_retireReadWorker("weather")
         self.weather_pid, self.weather_fd = nil, nil
     end
 end
@@ -1099,6 +1191,7 @@ function DigitalClock:_invalidateMagicStates()
 end
 -- A read pass is independent of the serialized, authorized write operation.
 function DigitalClock:_cancelMagicRead()
+    if self.magic_next_read then UIManager:unschedule(self.magic_next_read);self.magic_next_read=nil end
     if self.magic_refresh then UIManager:unschedule(self.magic_refresh);self.magic_refresh=nil end
     for _,pending in pairs(self.magic_refresh_jobs or {}) do closeMagicQuery(pending.job) end
     self.magic_refresh_jobs=nil
@@ -1132,7 +1225,23 @@ local magicPowerIdentity
 local function magicDisplayKey(light)
     return tostring(light.on)..":"..tostring(light.level)..":"..(light.on==nil and (light.status or "") or "")
 end
-function DigitalClock:_startMagicRefresh(preserve)
+function DigitalClock:_queueMagicRead()
+    if self.magic_next_read then UIManager:unschedule(self.magic_next_read);self.magic_next_read=nil end
+    if not self:_magicVisible() then return end
+    local callback
+    callback=function()
+        if self.magic_next_read~=callback then return end
+        self.magic_next_read=nil
+        if not self:_magicVisible() then return end
+        if self.magic_operation or self.magic_refresh or self.magic_wizard or self.magic_udp or self.magic_tcp_poll or self.magic_poll then
+            self:_queueMagicRead();return
+        end
+        self:_startMagicRefresh(true,true)
+    end
+    self.magic_next_read=callback
+    UIManager:scheduleIn(30,callback)
+end
+function DigitalClock:_startMagicRefresh(preserve,quiet)
     if self.magic_operation or self.magic_wizard then return end
     self:_cancelMagicRead()
     self:_cancelMagicScan()
@@ -1143,11 +1252,14 @@ function DigitalClock:_startMagicRefresh(preserve)
     for i=1,3 do if self.magic_registry[tostring(i)] then total=total+1 end end
     if total==0 then self:_invalidateMagicStates();self.scene=0;self.magic_status="Use Cadastrar fitas";self:_panelRedraw();return end
     if not self:_magicOnline() then
+        local changed=self.magic_status~="Wi-Fi indisponível"
         self:_invalidateMagicStates();self.scene=0
         for i,l in ipairs(self.lights) do if self.magic_registry[tostring(i)] then l.status="Wi-Fi indisponível" end end
-        self.magic_status="Wi-Fi indisponível";self:_panelRedraw();return
+        self.magic_status="Wi-Fi indisponível"
+        if changed or not quiet then self:_panelRedraw() end
+        self:_queueMagicRead();return
     end
-    self.magic_status="Consultando estados"
+    if not quiet then self.magic_status="Consultando estados" end
     local jobs,registry={},{}
     local remaining,good=0,0
     local opened=false
@@ -1164,7 +1276,7 @@ function DigitalClock:_startMagicRefresh(preserve)
         end
         if canceled then
             self:_cancelMagicRead();self:_invalidateMagicStates();self.scene=0
-            self.magic_status=canceled;self:_panelRedraw();return
+            self.magic_status=canceled;self:_panelRedraw();self:_queueMagicRead();return
         end
         if not opened then
             -- Start deadlines after the first panel refresh, not before the
@@ -1208,8 +1320,14 @@ function DigitalClock:_startMagicRefresh(preserve)
             self.magic_refresh=nil;self.magic_refresh_jobs=nil
             local scene=self.scene
             self.scene=(previous_scene~=0 and self:_magicSceneStillMatches(previous_scene)) and previous_scene or 0
-            self.magic_status=good.."/3 OK · "..(good==3 and "controle ativo" or good==0 and "indisponível" or "controle parcial")
-            self:_redrawMagicReadings(changed,"flashui",scene~=self.scene);return
+            local status=good.."/3 OK · "..(good==3 and "controle ativo" or good==0 and "indisponível" or "controle parcial")
+            local status_changed=status~=self.magic_status
+            self.magic_status=status
+            if not quiet then self:_redrawMagicReadings(changed,"flashui",scene~=self.scene)
+            elseif #changed>0 or status_changed or scene~=self.scene then
+                self:_redrawMagicReadings(changed,status_changed and "ui" or nil,scene~=self.scene)
+            end
+            self:_queueMagicRead();return
         end
         if #changed>0 then self:_redrawMagicReadings(changed,nil,false) end
         UIManager:scheduleIn(0.05,callback)
@@ -1217,7 +1335,9 @@ function DigitalClock:_startMagicRefresh(preserve)
     self.magic_refresh=callback
     -- Entry requests the existing full layout refresh. Readback after a
     -- command updates only the status strip and changed cards.
-    if preserve then self:_redrawMagicReadings({},"ui",false) else self:_panelRedraw() end
+    if not quiet then
+        if preserve then self:_redrawMagicReadings({},"ui",false) else self:_panelRedraw() end
+    end
     UIManager:scheduleIn(0.05,callback)
 end
 
@@ -1380,6 +1500,7 @@ function DigitalClock:_loadWolDevice()
         if ok then saved=v end
     end
     self.wol_device=cleanWolDevice(saved)
+    self.wol_boot_start=nil
     self.wol_status=nil
     self.wol_last_send=nil
 end
@@ -1410,15 +1531,8 @@ end
 function DigitalClock:_cancelWolProbe()
     if self.wol_poll then UIManager:unschedule(self.wol_poll);self.wol_poll=nil end
     if self.wol_pid then
-        local pid,fd=self.wol_pid,self.wol_fd
         self.wol_pid,self.wol_fd=nil,nil
-        pcall(function()
-            if not ffiUtil.isSubProcessDone(pid) then
-                ffiUtil.terminateSubProcess(pid)
-                ffiUtil.isSubProcessDone(pid,true)
-            end
-        end)
-        if fd then pcall(ffiUtil.readAllFromFD,fd) end
+        self:_retireReadWorker("wol")
     end
 end
 
@@ -1428,9 +1542,10 @@ end
 
 function DigitalClock:_cancelWolMonitor()
     self:_cancelWolNext();self:_cancelWolProbe()
-    self.wol_boot_start=nil
+    -- A navigation change doesn't cancel the physical boot request.
     self.wol_misses=0
     self.wol_status=nil
+    self.wol_confirmed_at=nil
 end
 
 function DigitalClock:_wolBooting()
@@ -1460,11 +1575,13 @@ end
 
 function DigitalClock:_wolProbeResult(confirmed)
     if confirmed then
+        self.wol_confirmed_at=os.time()
         self.wol_boot_start=nil;self.wol_misses=0
         self:_wolStatus("Ligado")
     elseif self:_wolBooting() then
         self:_wolStatus("Inicializando")
     else
+        self.wol_confirmed_at=nil
         self.wol_misses=(self.wol_misses or 0)+1
         if self.wol_status~="Ligado" or self.wol_misses>=2 then
             self:_wolStatus("Não detectado")
@@ -1491,6 +1608,7 @@ function DigitalClock:_saveWolDevice(entry)
     end
     self:_cancelWolMonitor()
     self.wol_device=entry
+    self.wol_boot_start=nil
     self.wol_status=nil
     self.wol_last_send=nil
     return true
@@ -1556,6 +1674,8 @@ function DigitalClock:_sendWol()
         self:_wolStatus("Rede diferente do cadastro");return
     end
     local now=os.time()
+    local age=self.wol_confirmed_at and now-self.wol_confirmed_at
+    if self.wol_status=="Ligado" and age and age>=0 and age<=15 then return end
     if self.wol_last_send and now>=self.wol_last_send and now-self.wol_last_send<3 then return end
     self:_cancelWolNext();self:_cancelWolProbe()
     local udp,stage
@@ -1610,6 +1730,7 @@ function DigitalClock:_verifyWol()
     if not entry or not entry.ip then self:_wolStatus("Cadastre um IP para verificar");return end
     local function unavailable(message)
         self.wol_misses=0
+        self.wol_confirmed_at=nil
         self:_wolStatus(message)
         self:_queueWolCheck(15)
     end
@@ -1620,13 +1741,13 @@ function DigitalClock:_verifyWol()
     local neighbor=magicARP(route)[ip]
     if neighbor and neighbor~=entry.mac then unavailable("IP pertence a outro dispositivo");return end
     -- Bounded, read-only ICMP in a subprocess; never sends a wake packet.
-    local ok,pid,fd=pcall(ffiUtil.runInSubProcess,function(_,write_fd)
+    local pid,fd=self:_startReadWorker("wol",function()
         local rc=os.execute("ping -c 1 -W 1 "..ip.." >/dev/null 2>&1")
-        ffiUtil.writeToFD(write_fd,(rc==0 or rc==true) and "OK" or "NO",true)
-    end,true)
-    if not ok or type(pid)~="number" or pid<=0 or not fd then unavailable("Verificação indisponível");return end
+        return (rc==0 or rc==true) and "OK" or "NO"
+    end,8)
+    if not pid then unavailable("Verificação indisponível");return end
     self.wol_pid,self.wol_fd=pid,fd
-    if not self.wol_status then self:_wolStatus("Verificando...") end
+    if not self.wol_status then self:_wolStatus(self:_wolBooting() and "Inicializando" or "Verificando...") end
     local polls=0
     local callback
     callback=function()
@@ -1637,12 +1758,12 @@ function DigitalClock:_verifyWol()
             if self:_wolVisible() and not self.wol_dialog then unavailable("Rede alterada; verificando") end
             return
         end
-        if ffiUtil.isSubProcessDone(pid) then
-            local read,payload=pcall(ffiUtil.readAllFromFD,fd)
+        local done,payload=self:_pollReadWorker("wol")
+        if done then
             self.wol_pid,self.wol_fd,self.wol_poll=nil,nil,nil
             local observed=magicARP(current)[ip]
             if observed and observed~=entry.mac then unavailable("IP pertence a outro dispositivo")
-            else self:_wolProbeResult(read and payload=="OK" and observed==entry.mac) end
+            else self:_wolProbeResult(payload=="OK" and observed==entry.mac) end
         elseif polls>=12 then
             self:_cancelWolProbe();self:_wolProbeResult(false)
         else polls=polls+1;UIManager:scheduleIn(0.25,callback) end
@@ -2586,10 +2707,15 @@ function DigitalClock:_activeAlerts()
     for _,a in ipairs(self.alert_items or {}) do if a[1]<=now and now<a[2] then active[#active+1]=a end end
     return active
 end
+function DigitalClock:_alertsStale()
+    local age=self.alert_stamp and os.time()-self.alert_stamp
+    return self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false
+        or not age or age<0 or age>(self.preview.eco and 3600 or 1800)
+end
 function DigitalClock:_alertStatus()
     if not self.preview.alerts then return "Desativado" end
     local active=self:_activeAlerts()
-    local stale=self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false
+    local stale=self:_alertsStale()
     if #active>0 then return stale and "Aviso anterior" or "Aviso vigente" end
     if stale or not self.alert_stamp then return self.alert_pid and "Consultando..." or "Sem verificação" end
     return "Sem avisos · "..os.date("%H:%M",self.alert_stamp)
@@ -2598,11 +2724,7 @@ function DigitalClock:_cancelAlerts()
     if self.refreshAlerts then UIManager:unschedule(self.refreshAlerts) end
     if self.pollAlerts then UIManager:unschedule(self.pollAlerts) end
     if self.alert_pid then
-        if not ffiUtil.isSubProcessDone(self.alert_pid) then
-            ffiUtil.terminateSubProcess(self.alert_pid)
-            ffiUtil.isSubProcessDone(self.alert_pid,true)
-        end
-        pcall(ffiUtil.readAllFromFD,self.alert_fd)
+        self:_retireReadWorker("alerts")
         self.alert_pid,self.alert_fd=nil,nil
     end
 end
@@ -2652,16 +2774,16 @@ function DigitalClock:_setupAlerts()
     self.alert_count=0
     local function done(success)
         self.alert_failed=not success
-        if self.panel_open then self:_panelRedraw() end
+        if self.panel_open and (self.settings_open or self.page==1) then self:_panelRedraw() end
         self:_queueAlerts(self.preview.eco and 1800 or 900)
     end
     self.pollAlerts=function()
         if not active() or not self.alert_pid then return end
-        if ffiUtil.isSubProcessDone(self.alert_pid) then
-            local ok,payload=pcall(ffiUtil.readAllFromFD,self.alert_fd)
+        local complete,payload=self:_pollReadWorker("alerts")
+        if complete then
             self.alert_pid,self.alert_fd=nil,nil
             local items,count
-            if ok then items,count=decodeAlertPayload(payload) end
+            if payload then items,count=decodeAlertPayload(payload) end
             if items then
                 self.alert_items,self.alert_count,self.alert_stamp=items,count,os.time()
                 done(true)
@@ -2678,11 +2800,8 @@ function DigitalClock:_setupAlerts()
             self:_queueAlerts(self.preview.eco and 120 or 60)
             return
         end
-        local ok,pid,fd=pcall(ffiUtil.runInSubProcess,function(_,write_fd)
-            local success,result=pcall(fetchAlerts)
-            ffiUtil.writeToFD(write_fd,(success and result) or "ERROR",true)
-        end,true)
-        if not ok or type(pid)~="number" or pid<=0 or not fd then done(false);return end
+        local pid,fd=self:_startReadWorker("alerts",fetchAlerts,8192)
+        if not pid then done(false);return end
         self.alert_pid,self.alert_fd,self.alert_polls=pid,fd,0
         UIManager:scheduleIn(1,self.pollAlerts)
     end
@@ -2693,7 +2812,7 @@ function DigitalClock:_showAlertDetails()
     if #active==0 then return end
     local function fmt(s) return s:sub(7,8).."/"..s:sub(5,6).."/"..s:sub(1,4).." "..s:sub(9,10)..":"..s:sub(11,12) end
     local lines={"INMET · São Paulo (SP)","Última consulta: "..os.date("%d/%m %H:%M",self.alert_stamp or os.time())}
-    if self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false then lines[#lines+1]="Dados anteriores: consulte a fonte oficial para confirmar." end
+    if self:_alertsStale() then lines[#lines+1]="Dados anteriores: consulte a fonte oficial para confirmar." end
     for _,a in ipairs(active) do
         lines[#lines+1]="\n"..a[3].." — "..a[4].."\nInício: "..fmt(a[1]).."\nFim: "..fmt(a[2]).."\nRiscos: "..a[5].."\nOrientações: "..a[6]
     end
@@ -2717,11 +2836,11 @@ function DigitalClock:_setupWeather()
     end
     self.pollWeather = function()
         if not active() or not self.weather_pid then return end
-        if ffiUtil.isSubProcessDone(self.weather_pid) then
-            local ok, text = pcall(ffiUtil.readAllFromFD, self.weather_fd)
+        local complete,text=self:_pollReadWorker("weather")
+        if complete then
             self.weather_pid, self.weather_fd = nil, nil
             local code, label
-            if ok and type(text) == "string" then
+            if type(text) == "string" then
                 local first = text:match("^[^\n]+") or ""
                 code, label = first:match("^(%d+)\t(.+)$")
                 if code and label and not self:_parseForecast(text) then code,label=nil,nil end
@@ -2756,11 +2875,8 @@ function DigitalClock:_setupWeather()
             return
         end
         self.wifi_waits = 0
-        local ok, pid, fd = pcall(ffiUtil.runInSubProcess, function(_, write_fd)
-            local success, text = pcall(fetchWeather)
-            ffiUtil.writeToFD(write_fd, (success and text) or "ERROR", true)
-        end, true)
-        if not ok or type(pid) ~= "number" or pid <= 0 or not fd then
+        local pid,fd=self:_startReadWorker("weather",fetchWeather,65536)
+        if not pid then
             self.weather_failed()
             return
         end
@@ -2889,21 +3005,24 @@ function DigitalClock:setupAutoRefreshTime()
         local alert_key = table.concat((function()
             local t={}
             for _,a in ipairs(self:_activeAlerts()) do t[#t+1]=table.concat(a,"\t") end
-            if #t>0 then t[#t+1]=tostring(self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false) end
+            if #t>0 then t[#t+1]=tostring(self:_alertsStale()) end
             return t
         end)(),"|")
         local alert_changed = self.alert_key ~= alert_key
         self.alert_key=alert_key
         if self:_updateNightTheme() then
             self:_panelRedraw(true)
-        elseif alert_changed then
+        elseif alert_changed and (self.settings_open or self.page==1) then
             self:_panelRedraw()
         elseif self.page==1 and not self.settings_open then
             if self:_clockMaintenance(changed) then self:_panelRedraw(true)
             elseif changed>0 then UIManager:setDirty(self,"ui",region) end
             self:_refreshClockStatus(os.time())
-        else
+        elseif self.page==3 or self.settings_open then
+            -- The hourly window and warning freshness may change with time.
             self:_panelRedraw()
+        else
+            UIManager:setDirty(self,"ui",Geom:new{x=0,y=0,w=self.dimen.w,h=math.ceil(66*self.dimen.h/758)})
         end
         schedule(61 - tonumber(os.date("%S")), self.autoRefreshTime)
     end
@@ -2918,6 +3037,7 @@ function DigitalClock:setupAutoRefreshTime()
     self.autoCheckBatteryLevel = function()
         if not active() then return end
         if Device:hasBattery() then
+            local next_battery_check=600
             local ok,batt_lvl,is_charging=pcall(function()
                 local main=self.powerd:getCapacity()
                 if Device:hasAuxBattery() and self.powerd:isAuxBatteryConnected() then
@@ -2926,6 +3046,7 @@ function DigitalClock:setupAutoRefreshTime()
                 return main,self.powerd:isCharging()
             end)
             if ok and type(batt_lvl)=="number" and type(is_charging)=="boolean" then
+                if is_charging then next_battery_check=BATTERY_CHECK_INTERVAL end
                 if is_charging or batt_lvl>=20 then
                     closeBatteryWarning()
                     self.battery_low_warned=false
@@ -2942,7 +3063,7 @@ function DigitalClock:setupAutoRefreshTime()
             if self.page==1 and not self.settings_open then
                 self:_refreshClockStatus(os.time())
             elseif self.settings_open then self:_panelRedraw() end
-            schedule(BATTERY_CHECK_INTERVAL,self.autoCheckBatteryLevel)
+            schedule(next_battery_check,self.autoCheckBatteryLevel)
         end
     end
 
@@ -3007,7 +3128,7 @@ function DigitalClock:setupAutoRefreshTime()
     -- Preserve the original minute, midnight and battery-check schedules.
     schedule(61 - tonumber(os.date("%S")), self.autoRefreshTime)
     schedule(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
-    schedule(BATTERY_CHECK_INTERVAL, self.autoCheckBatteryLevel)
+    schedule(1, self.autoCheckBatteryLevel)
 end
 
 function DigitalClock:onTapClose()
@@ -3032,10 +3153,16 @@ function DigitalClock:_parseForecast(payload, stamp)
     if not head then return false end
     local code,label=head:match("^(%d+)\t(.+)$")
     if not code or #label>512 or label:find("[%c]") then return false end
-    local function numeric(v,optional)
+    local function numeric(v,optional,lo,hi)
         if optional and v=="?" then return true end
         local n=tonumber(v)
-        return n~=nil and n==n and n>-math.huge and n<math.huge
+        return n~=nil and n==n and n>=lo and n<=hi and n%1==0
+    end
+    local function rangeList(a,first,ranges)
+        for i,r in ipairs(ranges) do
+            if not numeric(a[first+i-1],r[3],r[1],r[2]) then return false end
+        end
+        return true
     end
     local function dateValid(v,hourly)
         local y,m,day,h,min
@@ -3054,19 +3181,25 @@ function DigitalClock:_parseForecast(payload, stamp)
         for v in (line.."|"):gmatch("([^|]*)|") do a[#a+1]=v end
         if a[1]=="C" then
             if f.current or #a~=10 or tonumber(a[3])~=tonumber(code) then return false end
-            for i=2,10 do if not numeric(a[i],i>=6) then return false end end
+            if not rangeList(a,2,{{-100,65},{0,99},{-100,65},{-100,65},{-120,100,true},{0,100,true},{0,500,true},{0,360,true},{0,1,true}}) or tonumber(a[4])>tonumber(a[5]) then return false end
             f.current=a
         elseif a[1]=="H" then
             if #a~=5 or #f.hourly>=48 or not dateValid(a[2],true) then return false end
-            for i=3,5 do if not numeric(a[i],true) then return false end end
+            if not rangeList(a,3,{{-100,65,true},{0,99,true},{0,1,true}}) then return false end
+            if #f.hourly>0 and a[2]<=f.hourly[#f.hourly][2] then return false end
             f.hourly[#f.hourly+1]=a
         elseif a[1]=="D" then
             if #a~=6 or #f.daily>=7 or not dateValid(a[2],false) then return false end
-            for i=3,6 do if not numeric(a[i],true) then return false end end
+            if not rangeList(a,3,{{-100,65,true},{-100,65,true},{0,99,true},{0,100,true}}) then return false end
+            if tonumber(a[3]) and tonumber(a[4]) and tonumber(a[3])>tonumber(a[4]) then return false end
+            if #f.daily>0 and a[2]<=f.daily[#f.daily][2] then return false end
             f.daily[#f.daily+1]=a
         else return false end
     end
-    if not f.current then return false end
+    if not f.current or #f.hourly==0 or #f.daily==0 then return false end
+    -- Require the producer's complete forecast for its sampling date.
+    local day=os.date("%Y-%m-%d",stamp)
+    if f.daily[1][2]~=day or f.hourly[1][2]:sub(1,10)~=day then return false end
     self.forecast=f;self.forecast_stamp=stamp
     return true
 end
@@ -3302,7 +3435,8 @@ function DigitalClock:_paintDisplay(bb,x,y)
     end
     local f=self.forecast or {hourly={},daily={}}
     local c=f.current or {}
-    local stale=not self.forecast_stamp or os.time()-self.forecast_stamp>self:_weatherInterval()+WEATHER_RETRY
+    local stale=not self.forecast_stamp or os.time()-self.forecast_stamp<0 or os.time()-self.forecast_stamp>self:_weatherInterval()+WEATHER_RETRY
+        or not self.preview.wifi or self:_wifiConnected()==false or (self.visual_weather_text or ""):find("(ant.)",1,true)~=nil
     local function weatherNote(x,y,w)
         local msg
         if not self.forecast_stamp then msg="Aguardando previsão"
@@ -3374,7 +3508,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.9.2",870,710,121,36,19,false,"right")
+        text("V1.9.3",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -3412,7 +3546,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         self.alert_hit=nil
         local active=self:_activeAlerts()
         if #active>0 then
-            local a=active[1];local old=self.alert_failed or not self.preview.wifi or self:_wifiConnected()==false
+            local a=active[1];local old=self:_alertsStale()
             card(52,540,920,36,12,pale,edge)
             icon("alert",63,546,24)
             text((old and "Aviso anterior · " or "INMET · ")..a[3].." · "..a[4].." · Toque",96,540,862,36,20,true)
@@ -3465,7 +3599,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
     elseif self.page==3 then
         header("Clima do dia")
         text(WEATHER_CITY,36,147,460,37,27,true,"left")
-        text("Agora · "..labelFor(c[3]),36,183,460,38,24,false,"left")
+        text((stale and "Anterior · " or "Agora · ")..labelFor(c[3]),36,183,460,38,24,false,"left")
         icon(iconFor(c[3],c[10]),54,255,115)
         text(unit(c[2],"°"),187,222,310,145,121,true,"left")
         text("Sensação: "..unit(c[6],"°C"),201,370,300,40,25,false,"left")
@@ -3480,7 +3614,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         line(34,438,957)
         text("Previsão por horário",34,446,957,44,29,true,"left")
         local hours={};local now=os.date("%Y-%m-%dT%H:00")
-        for _,v in ipairs(f.hourly) do if v[2]>=now then hours[#hours+1]=v end end
+        for _,v in ipairs(f.hourly) do if v[2]>=now and v[2]:sub(1,10)==now:sub(1,10) then hours[#hours+1]=v end end
         table.sort(hours,function(a,b)return a[2]<b[2] end)
         if #hours==0 then text("Previsão por hora indisponível",34,501,957,158,28,true) end
         for i=1,math.min(8,#hours) do
@@ -3525,8 +3659,10 @@ function DigitalClock:_paintDisplay(bb,x,y)
         header("Previsão semanal")
         text(WEATHER_CITY.." · próximos 7 dias",34,145,957,42,25,false,"left")
         local months={"jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"}
+        local upcoming={};local today=os.date("%Y-%m-%d")
+        for _,v in ipairs(f.daily) do if v[2]>=today then upcoming[#upcoming+1]=v end end
         for i=1,7 do
-            local v=f.daily[i] or {};local xx=34+(i-1)*138
+            local v=upcoming[i] or {};local xx=34+(i-1)*138
             local wd,dt=weekday(v[2]);local d,m=dt:match("^(%d+)/(%d+)$")
             card(xx,216,129,435,26,panelGray(15-math.floor((i-1)/2)))
             text(string.upper(wd),xx+4,226,121,42,29,true)
@@ -3629,6 +3765,114 @@ function DigitalClock:onPanelHold()
     if self.magic_controls or self.wol_dialog then return true end
     if self.panel_open then return self:onTapClose() end
 end
+-- Manual, read-only local audit. The version label is the entry point, so
+-- the approved settings layout is not changed. No file contents leave this device.
+function DigitalClock:_showLocalAudit()
+    local ok,lfs=pcall(require,"libs/libkoreader-lfs")
+    local loader=package.loaded.pluginloader
+    local lines={"Kindle Smart Display V1.9.3","Consulta local · nenhum envio pela rede",""}
+    local status={}
+    if type(loader)=="table" then
+        for _,group in ipairs({{"enabled_plugins","Habilitado"},{"disabled_plugins","Desabilitado"}}) do
+            for _,plugin in pairs(type(loader[group[1]])=="table" and loader[group[1]] or {}) do
+                if type(plugin)=="table" and type(plugin.name)=="string" and #plugin.name<=80 and plugin.name:match("^[%w_%-]+$") then
+                    status[plugin.name]=group[2]
+                end
+            end
+        end
+    end
+    if ok then
+        local scanned=pcall(function()
+            local count=0
+            for file in lfs.dir("/mnt/us/koreader/plugins") do
+                count=count+1;if count>256 then break end
+                local name=file:match("^([%w_%-]+)%.koplugin$")
+                if name and #name<=80 and not status[name] then status[name]="Não listado no carregador" end
+            end
+        end)
+        if not scanned then lines[#lines+1]="Pasta de plugins indisponível." end
+    end
+    local names={}
+    for name in pairs(status) do names[#names+1]=name end
+    table.sort(names)
+    lines[#lines+1]="KOReader: "..#names.." plugins identificados"
+    if #names==0 then lines[#lines+1]="Carregador indisponível; inventário não confirmado." end
+    for i=1,math.min(128,#names) do
+        local name=names[i]
+        local loaded=type(loader)=="table" and type(loader.loaded_plugins)=="table" and loader.loaded_plugins[name]~=nil
+        lines[#lines+1]=name.." · "..status[name]..(loaded and " / carregado" or "")
+    end
+    if #names>128 then lines[#lines+1]="Lista limitada a 128 plugins." end
+    lines[#lines+1]=""
+    lines[#lines+1]="Arquivos do atualizador OTA (referência RC1)"
+    local expected={
+        ["clock_guard.lua"]="1ae7dbd1ade25ccb8538d7c7a72bf701ecf77a82a0291880306a3d13e0b78e4f",
+        ["main.lua"]="3197aba189982a2cdd3a11146344773f2d885cdaffaa11554774113797fa4e03",
+        ["probe_backend.lua"]="8492d4e7bba7951d17dfaea342ee1906cd4345b0b536b7a094bd9d263376c2dd",
+        ["probe_launcher.lua"]="1ae81bb643e24d8b20b4487360aef59094c94097449545d4db30dc522f4007d5",
+        ["probe_renderer.lua"]="e65ec21a7f2ca7126a51c9132b64fe9f1232cd133b4cdf2cef0901a4182a6aba",
+        ["probe_screen.lua"]="88675e5af247263b6b92fd262b08234eb5fe0f183b5348dcc9e7a51c57696024",
+        ["record.lua"]="fd5cc5e187d8772fd93e6b75751b4f1e7d2eefdf3d65ea4eb2ea762c670ded27",
+        ["release_query.lua"]="d1fffe0df0c5905df1f54199f1f5e251e7f98b1b8cf4db292884ab6625015e68",
+        ["seamless.lua"]="7c8976a3f06262149f776861c13ae8b6e72582f59441af8925027400a848682d",
+        ["service.lua"]="a5d17ba82adf079692ca74a51d8af544fbf59d97eb5803f1399273898835ea78",
+        ["session_identity.lua"]="48928477664c741be51e970283d6d8ee30a180be8cadcc328d36b34a99804705",
+        ["worker.lua"]="72b8599ab6f64bc1a48128e76a059e597a3d84bdbc47b32dd126a528f7042dcb",
+    }
+    local hash_ok,hash=pcall(function()
+        local ffi=require("ffi")
+        require("ffi/crypto")
+        ffi.cdef[[unsigned char *SHA256(const unsigned char *d, size_t n, unsigned char *md);]]
+        local crypto=ffi.loadlib("crypto","57")
+        return function(data)
+            local bytes=ffi.new("unsigned char[32]")
+            assert(crypto.SHA256(ffi.cast("const unsigned char *",data),#data,bytes)~=nil)
+            local hex={}
+            for i=0,31 do hex[#hex+1]=string.format("%02x",tonumber(bytes[i])) end
+            return table.concat(hex)
+        end
+    end)
+    local list={}
+    for n in pairs(expected) do list[#list+1]=n end
+    table.sort(list)
+    local same=0
+    for _,name in ipairs(list) do
+        local path="/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/"..name
+        local result,permissions="Não verificado","?"
+        if ok then
+            local a=lfs.symlinkattributes(path)
+            if not a then result="Ausente"
+            elseif a.mode~="file" or type(a.size)~="number" or a.size>128*1024 then result="Formato inesperado"
+            else
+                permissions=a.permissions or "?"
+                if hash_ok then
+                    local file=io.open(path,"rb")
+                    if file then
+                        local data=file:read(128*1024+1);file:close()
+                        if data and #data==a.size then
+                            local valid,digest=pcall(hash,data)
+                            if valid then
+                                if digest==expected[name] then result="OK";same=same+1 else result="Difere" end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        lines[#lines+1]=name.." · "..result.." · "..permissions
+    end
+    lines[#lines+1]="Compatibilidade RC1: "..same.."/"..#list.." arquivos conferidos."
+    lines[#lines+1]="Permissões do volume podem refletir a montagem do sistema de arquivos."
+    lines[#lines+1]="Um resultado diferente não confirma comprometimento."
+    local message=table.concat(lines,"\n")
+    local shown,viewer=pcall(require,"ui/widget/textviewer")
+    if shown then
+        local created,widget=pcall(function() return viewer:new{title="Auditoria local",text=message,width=math.floor(self.dimen.w*0.95),height=math.floor(self.dimen.h*0.95)} end)
+        if created and widget then UIManager:show(widget);return end
+    end
+    UIManager:show(InfoMessage:new{text="Não foi possível abrir o inventário. Atualizador RC1: "..same.."/"..#list})
+end
+
 function DigitalClock:onPanelTap(_,ges)
     if not self.panel_open then return end
     ges=ges or _;if not ges or not ges.pos then return true end
@@ -3641,6 +3885,9 @@ function DigitalClock:onPanelTap(_,ges)
     if self.settings_open then
         if self.preferences_unsaved and self.persistence and inside(28,707,400,40) then
             self:_savePreferences();self:_resetReturnTimer();self:_panelRedraw();return true
+        end
+        if inside(870,704,121,50) then
+            self:_resetReturnTimer();self:_showLocalAudit();return true
         end
         if inside(600,704,262,50) then
             -- KSD-141-PREVIEW: never load an OTA service from the display.
