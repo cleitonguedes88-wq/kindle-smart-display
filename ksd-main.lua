@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.9.3 (base V1.9.2; stability and local diagnostics).
+-- Kindle Smart Display — V1.9.4 (base V1.9.3; reversible optional plugin profile and runtime diagnostics).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -3508,7 +3508,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.9.3",870,710,121,36,19,false,"right")
+        text("V1.9.4",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -3767,10 +3767,209 @@ function DigitalClock:onPanelHold()
 end
 -- Manual, read-only local audit. The version label is the entry point, so
 -- the approved settings layout is not changed. No file contents leave this device.
+-- Conservative, opt-in profile. Keep file management, OTA, recovery, power and network plugins.
+local KSD_LIGHT_PLUGINS={bookshortcuts=true,exporter=true,japanese=true,movetoarchive=true,
+    newsdownloader=true,opds=true,qrclipboard=true,readtimer=true,vocabbuilder=true,wallabag=true}
+local KSD_PROFILE_KEY="ksd_light_profile_v1"
+
+-- Use copies, not the live settings table. Preserve every unrelated key and prior disabled entry.
+local function lightProfilePlan(disabled,journal,installed,restore)
+    if disabled~=nil and type(disabled)~="table" then return nil,"Configuração de plugins inválida." end
+    if type(installed)~="table" then return nil,"Carregador indisponível." end
+    local next_disabled={}
+    for k,v in pairs(disabled or {}) do next_disabled[k]=v end
+    local changes={}
+    if journal~=nil then
+        if type(journal)~="table" or journal.version~=1 or type(journal.prior)~="table" then return nil,"Registro de restauração inválido." end
+        for k,v in pairs(journal.prior) do
+            if not KSD_LIGHT_PLUGINS[k] or (v~="absent" and v~="false") then return nil,"Registro de restauração inválido." end
+        end
+    end
+    if restore then
+        if not journal then return nil,"Nenhum perfil para restaurar." end
+        for name,prior in pairs(journal.prior) do
+            -- Do not undo a manual re-enable or touch a different setting.
+            if next_disabled[name]==true then
+                if prior=="false" then next_disabled[name]=false else next_disabled[name]=nil end
+                changes[#changes+1]=name
+            end
+        end
+        table.sort(changes)
+        return {disabled=next_disabled,journal=nil,changes=changes}
+    end
+    if journal then return nil,"Restaure o perfil anterior antes de reaplicar." end
+    local prior={}
+    for name in pairs(KSD_LIGHT_PLUGINS) do
+        -- Only disable a uniquely identified, enabled built-in plugin at the expected path.
+        if installed[name]==true and (next_disabled[name]==nil or next_disabled[name]==false) then
+            prior[name]=next_disabled[name]==false and "false" or "absent"
+            next_disabled[name]=true
+            changes[#changes+1]=name
+        end
+    end
+    if #changes==0 then return nil,"Nenhum plugin elegível para desativar." end
+    table.sort(changes)
+    return {disabled=next_disabled,journal={version=1,prior=prior},changes=changes}
+end
+
+function DigitalClock:_lightProfilePlan(restore)
+    local settings=G_reader_settings
+    local loader=package.loaded.pluginloader
+    if not settings or type(loader)~="table" or type(loader.enabled_plugins)~="table" or
+        type(loader.disabled_plugins)~="table" or type(loader.loaded_plugins)~="table" then
+        return nil,"Carregador de plugins indisponível."
+    end
+    local known={}
+    local function scan(group,enabled)
+        for _,plugin in pairs(group) do
+            if type(plugin)=="table" and type(plugin.name)=="string" then
+                local n=plugin.name
+                local path="plugins/"..n..".koplugin"
+                local valid=(plugin.path==path or plugin.path=="/mnt/us/koreader/"..path)
+                -- Ambiguous or unexpected paths never become eligible, including duplicates.
+                if known[n]~=nil then known[n]=false else known[n]=enabled and valid or false end
+            end
+        end
+    end
+    scan(loader.enabled_plugins,true)
+    scan(loader.disabled_plugins,false)
+    if not restore then
+        -- Never apply a profile to a session without its existing recovery service.
+        local disabled=settings:readSetting("plugins_disabled")
+        local service=package.loaded.ksd_ota_service_v1
+        local function trustedInstance(n)
+            local i=loader.loaded_plugins[n]
+            local path="plugins/"..n..".koplugin"
+            return type(i)=="table" and (i.path==path or i.path=="/mnt/us/koreader/"..path)
+        end
+        if settings:isTrue("plugins_disable_external") or not known.digitalclock or not known.ksd_ota_validacao or
+            (type(disabled)=="table" and (disabled.digitalclock or disabled.ksd_ota_validacao)) or
+            not trustedInstance("digitalclock") or not trustedInstance("ksd_ota_validacao") or
+            type(service)~="table" or type(service.check)~="function" then return nil,"Atualizador não confirmado. Nenhuma alteração." end
+    end
+    return lightProfilePlan(settings:readSetting("plugins_disabled"),settings:readSetting(KSD_PROFILE_KEY),known,restore)
+end
+
+function DigitalClock:_stageLightProfile(plan)
+    -- Use the same settings and normal restart lifecycle as KOReader's plugin manager.
+    -- No plugin is stopped or reloaded in the running session; no direct file writes or shell calls.
+    local settings=G_reader_settings
+    local prev_disabled=settings:readSetting("plugins_disabled")
+    local prev_journal=settings:readSetting(KSD_PROFILE_KEY)
+    local ok=pcall(function()
+        settings:saveSetting("plugins_disabled",plan.disabled)
+        if plan.journal then settings:saveSetting(KSD_PROFILE_KEY,plan.journal) else settings:delSetting(KSD_PROFILE_KEY) end
+    end)
+    if not ok then
+        pcall(function()
+            if prev_disabled==nil then settings:delSetting("plugins_disabled") else settings:saveSetting("plugins_disabled",prev_disabled) end
+            if prev_journal==nil then settings:delSetting(KSD_PROFILE_KEY) else settings:saveSetting(KSD_PROFILE_KEY,prev_journal) end
+        end)
+        return false
+    end
+    return true
+end
+
+function DigitalClock:_changeLightProfile(restore)
+    local ok,plan,message=pcall(self._lightProfilePlan,self,restore)
+    if not ok or not plan then
+        UIManager:show(InfoMessage:new{text=ok and message or "Não foi possível preparar o perfil."});return
+    end
+    local ConfirmBox=require("ui/widget/confirmbox")
+    local list=#plan.changes>0 and table.concat(plan.changes,", ") or "Nenhuma alteração adicional."
+    local title=restore and "Restaurar plugins do perfil?" or "Ativar perfil leve?"
+    UIManager:show(ConfirmBox:new{text=title.."\n\n"..list.."\n\nNenhum arquivo será excluído. A mudança só valerá após reiniciar o KOReader.",
+        ok_text=restore and "Restaurar" or "Ativar",cancel_text="Cancelar",ok_callback=function()
+            -- Recompute after confirmation; no stale plan can overwrite intervening edits.
+            local valid,current=pcall(self._lightProfilePlan,self,restore)
+            if not valid or not current or table.concat(current.changes,"\n")~=table.concat(plan.changes,"\n") then
+                UIManager:show(InfoMessage:new{text="Configuração mudou. Abra o perfil novamente."});return
+            end
+            if not self:_stageLightProfile(current) then
+                UIManager:show(InfoMessage:new{text="Não foi possível preparar a configuração."});return
+            end
+            UIManager:askForRestart("Perfil preparado. Reinicie apenas o KOReader para aplicar. Se adiar, a mudança valerá na próxima inicialização.")
+        end})
+end
+
+function DigitalClock:_showAuditMenu()
+    local ButtonDialog=require("ui/widget/buttondialog")
+    local dialog
+    local journal=G_reader_settings:readSetting(KSD_PROFILE_KEY)
+    local rows={
+        {{text="Ver auditoria local",callback=function() UIManager:close(dialog);self:_showLocalAudit() end}},
+        {{text=journal~=nil and "Restaurar perfil anterior" or "Ativar perfil leve",callback=function()
+            UIManager:close(dialog);self:_changeLightProfile(journal~=nil)
+        end}},
+        {{text="Fechar",callback=function() UIManager:close(dialog) end}},
+    }
+    dialog=ButtonDialog:new{title="Auditoria e otimização\n"..(journal~=nil and "Perfil leve registrado" or "Configuração original"),buttons=rows,width=math.floor(self.dimen.w*0.85)}
+    UIManager:show(dialog)
+end
+
+-- Local, read-only metrics: no networking, external commands or credential collection.
+local function localAuditRuntime(lines,settings,loader)
+    local function read(key)
+        if not settings then return nil end
+        return settings:readSetting(key)
+    end
+    local function flag(value)
+        if value==true then return "Sim" elseif value==nil or value==false then return "Não" end
+        return "Indefinido"
+    end
+    local function proc(path,max)
+        local f=io.open(path,"rb");if not f then return "" end
+        local data=f:read(max) or "";f:close();return data
+    end
+    local function getInstance(name)
+        local v=type(loader)=="table" and type(loader.loaded_plugins)=="table" and loader.loaded_plugins[name]
+        if type(v)=="table" then return v end
+    end
+    local dim=read("autodim_starttime_minutes")
+    local warm=read("autowarmth_activate")
+    lines[#lines+1]="Diagnóstico em execução (local)"
+    lines[#lines+1]="AutoDim configurado: "..(type(dim)=="number" and dim>0 and "Sim" or (dim==nil or type(dim)=="number") and "Não" or "Indefinido")
+    lines[#lines+1]="AutoWarmth configurado: "..(type(warm)=="number" and warm>0 and "Sim" or (warm==nil or type(warm)=="number") and "Não" or "Indefinido")
+    lines[#lines+1]="SSH início automático: "..flag(read("SSH_autostart"))
+    lines[#lines+1]="SSH permite sem senha: "..flag(read("SSH_allow_no_password"))
+    lines[#lines+1]="SSH somente chave: "..flag(read("SSH_key_only_auth"))
+    local pid=proc("/tmp/dropbear_koreader.pid",32):match("^%s*(%d+)%s*$")
+    local running=false
+    if pid and #pid<=10 and tonumber(pid)>0 then
+        local comm=proc("/proc/"..pid.."/comm",64)
+        running=comm:match("^dropbear[^\n]*\n?$")~=nil
+    end
+    lines[#lines+1]="SSH processo pelo PID do KOReader: "..(running and "Identificado" or "Não confirmado")
+    local http=read("httpinspector")
+    lines[#lines+1]="HTTPInspector início automático: "..(type(http)=="table" and flag(http.autostart) or http==nil and "Não" or "Indefinido")
+    local instance=getInstance("httpinspector")
+    lines[#lines+1]="HTTPInspector socket: "..(instance and (instance.http_socket~=nil and "Presente" or "Ausente") or "Não confirmado")
+    local stat=proc("/proc/self/status",32768)
+    local rss=stat:match("\nVmRSS:%s+(%d+)%s+kB")
+    lines[#lines+1]="Memória residente KOReader: "..(rss and (rss.." kB") or "Indisponível")
+    local mounts=proc("/proc/mounts",32768)
+    local fs=mounts:match("[%S]+%s+/mnt/us%s+([%w_%-]+)%s")
+    lines[#lines+1]="Sistema de arquivos /mnt/us: "..(fs or "Não confirmado")
+    local journal=read(KSD_PROFILE_KEY)
+    local disabled=read("plugins_disabled")
+    local count,loaded=0,0
+    for name in pairs(KSD_LIGHT_PLUGINS) do
+        if type(disabled)=="table" and disabled[name]==true then count=count+1 end
+        if getInstance(name) then loaded=loaded+1 end
+    end
+    lines[#lines+1]="Perfil leve: "..(journal~=nil and "Registrado" or "Não registrado")
+    lines[#lines+1]="Candidatos desativados na configuração: "..count.."/10"
+    lines[#lines+1]="Candidatos carregados nesta sessão: "..loaded.."/10"
+    lines[#lines+1]="Configuração, PID e socket não provam acessibilidade pela rede."
+    lines[#lines+1]=""
+end
+
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.9.3","Consulta local · nenhum envio pela rede",""}
+    local lines={"Kindle Smart Display V1.9.4","Consulta local · nenhum envio pela rede",""}
+    local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
+    if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local status={}
     if type(loader)=="table" then
         for _,group in ipairs({{"enabled_plugins","Habilitado"},{"disabled_plugins","Desabilitado"}}) do
@@ -3887,7 +4086,7 @@ function DigitalClock:onPanelTap(_,ges)
             self:_savePreferences();self:_resetReturnTimer();self:_panelRedraw();return true
         end
         if inside(870,704,121,50) then
-            self:_resetReturnTimer();self:_showLocalAudit();return true
+            self:_resetReturnTimer();self:_showAuditMenu();return true
         end
         if inside(600,704,262,50) then
             -- KSD-141-PREVIEW: never load an OTA service from the display.
