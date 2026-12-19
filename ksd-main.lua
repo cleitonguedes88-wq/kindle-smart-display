@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.9.4 (base V1.9.3; reversible optional plugin profile and runtime diagnostics).
+-- Kindle Smart Display — V1.9.5 (base V1.9.4; selective timed E-Ink refresh).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -728,6 +728,7 @@ function DigitalClock:showClock()
     self.visual_painter_cache=nil
     self.visual_partial_ticks=0
     self.visual_header_key,self.visual_weather_key=nil,nil
+    self.visual_forecast_tick_key=nil
     local function visualRegion(y,h)
         local top=math.floor(y*self.dimen.h/758)
         return Geom:new{x=0,y=top,w=self.dimen.w,h=math.ceil((y+h)*self.dimen.h/758)-top}
@@ -2954,14 +2955,56 @@ function DigitalClock:_clockMaintenance(changed)
     end
     return false
 end
+function DigitalClock:_weatherPresentationStale(now,connected)
+    local stamp=self.forecast_stamp
+    return not stamp or now-stamp<0 or now-stamp>self:_weatherInterval()+WEATHER_RETRY
+        or not self.preview.wifi or connected==false
+        or (self.visual_weather_text or ""):find("(ant.)",1,true)~=nil
+end
+
+-- Use the existing approved layout; only the physical refresh extent changes.
+function DigitalClock:_dirtyTimedRegion(x,y,w,h)
+    local sx,sy=self.dimen.w/1024,self.dimen.h/758
+    local x0,y0=math.floor(x*sx),math.floor(y*sy)
+    local x1,y1=math.ceil((x+w)*sx),math.ceil((y+h)*sy)
+    UIManager:setDirty(self,"ui",Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0})
+end
+
+function DigitalClock:_refreshTimedPage(now)
+    if self.settings_open then
+        -- Time/date, Wi-Fi state, alert status and footer can change independently.
+        -- Frontlight changes retain their own slider-specific invalidation.
+        self.visual_forecast_tick_key=nil
+        self:_dirtyTimedRegion(0,0,1024,66)
+        self:_dirtyTimedRegion(34,289,469,67)
+        self:_dirtyTimedRegion(34,443,469,67)
+        self:_dirtyTimedRegion(34,710,391,36)
+        return
+    end
+    if self.page==3 or self.page==4 then
+        -- The daily hour window shifts only on the hour; the weekly window
+        -- shifts at midnight. Both must reflect stale/fresh transitions.
+        local bucket=os.date(self.page==3 and "%Y-%m-%dT%H:00" or "%Y-%m-%d",now)
+        local stale=self:_weatherPresentationStale(now,self:_wifiConnected())
+        local key=table.concat({self.page,bucket,tostring(self.forecast_stamp),tostring(stale)},":")
+        if self.visual_forecast_tick_key~=key then
+            self.visual_forecast_tick_key=key
+            self:_panelRedraw()
+            return
+        end
+    else
+        self.visual_forecast_tick_key=nil
+    end
+    self:_dirtyTimedRegion(0,0,1024,66)
+end
+
 function DigitalClock:_clockStatusKeys(now)
     local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
     local charge=ok and tonumber(capacity) and capacity.."%" or "—"
     local connected=self:_wifiConnected()
     local header=charge..":"..tostring(connected==true)
     local stamp=self.forecast_stamp
-    local stale=not stamp or now-stamp>self:_weatherInterval()+WEATHER_RETRY
-    local note=tostring(stamp)..":"..tostring(stale or not self.preview.wifi or connected==false or (self.visual_weather_text or ""):find("(ant.)",1,true)~=nil)
+    local note=tostring(stamp)..":"..tostring(self:_weatherPresentationStale(now,connected))
     return header,note
 end
 function DigitalClock:_refreshClockStatus(now)
@@ -3012,17 +3055,14 @@ function DigitalClock:setupAutoRefreshTime()
         self.alert_key=alert_key
         if self:_updateNightTheme() then
             self:_panelRedraw(true)
-        elseif alert_changed and (self.settings_open or self.page==1) then
+        elseif alert_changed and self.page==1 and not self.settings_open then
             self:_panelRedraw()
         elseif self.page==1 and not self.settings_open then
             if self:_clockMaintenance(changed) then self:_panelRedraw(true)
             elseif changed>0 then UIManager:setDirty(self,"ui",region) end
             self:_refreshClockStatus(os.time())
-        elseif self.page==3 or self.settings_open then
-            -- The hourly window and warning freshness may change with time.
-            self:_panelRedraw()
         else
-            UIManager:setDirty(self,"ui",Geom:new{x=0,y=0,w=self.dimen.w,h=math.ceil(66*self.dimen.h/758)})
+            self:_refreshTimedPage(os.time())
         end
         schedule(61 - tonumber(os.date("%S")), self.autoRefreshTime)
     end
@@ -3062,7 +3102,7 @@ function DigitalClock:setupAutoRefreshTime()
             -- The existing header and settings retain battery information.
             if self.page==1 and not self.settings_open then
                 self:_refreshClockStatus(os.time())
-            elseif self.settings_open then self:_panelRedraw() end
+            elseif self.settings_open then self:_dirtyTimedRegion(34,710,391,36) end
             schedule(next_battery_check,self.autoCheckBatteryLevel)
         end
     end
@@ -3081,6 +3121,7 @@ function DigitalClock:setupAutoRefreshTime()
         self.visual_partial_ticks=0
         self.visual_layout_key=nil
         self.visual_header_key,self.visual_weather_key=nil,nil
+        self.visual_forecast_tick_key=nil
         self:_cancelMagicRefresh()
         self:_cancelMagicScan()
         self:_cancelReturnTimer()
@@ -3435,12 +3476,11 @@ function DigitalClock:_paintDisplay(bb,x,y)
     end
     local f=self.forecast or {hourly={},daily={}}
     local c=f.current or {}
-    local stale=not self.forecast_stamp or os.time()-self.forecast_stamp<0 or os.time()-self.forecast_stamp>self:_weatherInterval()+WEATHER_RETRY
-        or not self.preview.wifi or self:_wifiConnected()==false or (self.visual_weather_text or ""):find("(ant.)",1,true)~=nil
+    local stale=self:_weatherPresentationStale(os.time(),self:_wifiConnected())
     local function weatherNote(x,y,w)
         local msg
         if not self.forecast_stamp then msg="Aguardando previsão"
-        elseif stale or not self.preview.wifi or self:_wifiConnected()==false or (self.visual_weather_text or ""):find("(ant.)",1,true) then
+        elseif stale then
             msg="Dados de "..os.date("%d/%m %H:%M",self.forecast_stamp)
         end
         if msg then text(msg,x,y,w,22,17,false,"left") end
@@ -3508,7 +3548,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.9.4",870,710,121,36,19,false,"right")
+        text("V1.9.5",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -3733,6 +3773,7 @@ function DigitalClock:_panelRedraw(force_full)
     local key=tostring(self.page)..":"..tostring(self.settings_open)..":"..tostring(self.night_active)
     local changed=self.visual_layout_key~=key
     self.visual_layout_key=key
+    if changed or force_full then self.visual_forecast_tick_key=nil end
     if force_full then
         self:_cancelPanelCleanup();self.visual_partial_ticks=0
         UIManager:setDirty(self,"full")
@@ -3967,7 +4008,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.9.4","Consulta local · nenhum envio pela rede",""}
+    local lines={"Kindle Smart Display V1.9.5","Consulta local · nenhum envio pela rede",""}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local status={}
