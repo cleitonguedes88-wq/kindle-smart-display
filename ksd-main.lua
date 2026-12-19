@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.8.0 (base V1.7.4; intelligent frontlight).
+-- Kindle Smart Display — V1.9.0 (base V1.8.0; local Wake-on-LAN device panel).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -709,6 +709,7 @@ function DigitalClock:showClock()
     self:_loadPanelPreferences()
     self:_loadMagicRegistry()
     self:_loadMagicScenes()
+    self:_loadWolDevice()
     self:_updateNightTheme()
     self.forecast, self.forecast_stamp = nil, nil
     if Device:isTouchDevice() then
@@ -1334,6 +1335,228 @@ local function magicARP(route)
     file:close()
     return entries
 end
+-- Wake-on-LAN is a single, owner-initiated local broadcast. No hardcoded
+-- personal addresses, WAN destination, network scan, server, or credentials.
+local function wolMac(value)
+    if type(value)~="string" then return nil end
+    value=value:match("^%s*(.-)%s*$")
+    local mac=magicMAC(value)
+    -- Reject multicast/broadcast, including group addresses.
+    if not mac or tonumber(mac:sub(1,2),16)%2~=0 then return nil end
+    return mac
+end
+
+local function wolPacket(mac)
+    mac=wolMac(mac)
+    if not mac then return nil end
+    local bytes={}
+    for i=1,12,2 do bytes[#bytes+1]=string.char(tonumber(mac:sub(i,i+1),16)) end
+    return string.rep(string.char(255),6)..string.rep(table.concat(bytes),16)
+end
+
+local function cleanWolDevice(saved)
+    if type(saved)~="table" then return nil end
+    local mac=wolMac(saved.mac)
+    if not mac then return nil end
+    local ip
+    if saved.ip~=nil and saved.ip~="" then
+        ip=privateMagicIP(saved.ip)
+        if not ip then return nil end
+    end
+    return {mac=mac,ip=ip}
+end
+
+local function parseWolDevice(value)
+    if type(value)~="string" or #value>128 then return nil end
+    local mac,ip=value:match("^%s*([%x:%-]+)%s*,%s*([%d.]+)%s*$")
+    if mac then return cleanWolDevice({mac=mac,ip=ip}) end
+    return cleanWolDevice({mac=value})
+end
+
+function DigitalClock:_loadWolDevice()
+    local saved
+    if self.persistence then
+        local ok,v=pcall(self.persistence.readSetting,self.persistence,"wol_device_v1")
+        if ok then saved=v end
+    end
+    self.wol_device=cleanWolDevice(saved)
+    self.wol_status=nil
+    self.wol_last_send=nil
+end
+
+function DigitalClock:_wolVisible()
+    return self.panel_open and not self.return_suspended and self.page==5 and not self.settings_open
+end
+
+function DigitalClock:_wolRoute()
+    if not self.preview or not self.preview.wifi or self:_wifiState()~=true then return nil,"Conecte o Kindle ao Wi-Fi local" end
+    local route=magicSubnet()
+    if not route then return nil,"Rede IPv4 local não identificada" end
+    return route
+end
+
+function DigitalClock:_wolStatus(message)
+    self.wol_status=message
+    if self:_wolVisible() then self:_panelRedraw() end
+end
+
+function DigitalClock:_cancelWolProbe()
+    if self.wol_poll then UIManager:unschedule(self.wol_poll);self.wol_poll=nil end
+    if self.wol_pid then
+        local pid,fd=self.wol_pid,self.wol_fd
+        self.wol_pid,self.wol_fd=nil,nil
+        pcall(function()
+            if not ffiUtil.isSubProcessDone(pid) then
+                ffiUtil.terminateSubProcess(pid)
+                ffiUtil.isSubProcessDone(pid,true)
+            end
+        end)
+        if fd then pcall(ffiUtil.readAllFromFD,fd) end
+    end
+    if self.wol_status=="Verificando..." then self.wol_status=nil end
+end
+
+function DigitalClock:_cancelWolDialog()
+    local dialog=self.wol_dialog
+    self.wol_dialog=nil
+    if dialog then UIManager:close(dialog) end
+end
+
+function DigitalClock:_saveWolDevice(entry)
+    local old=self.wol_device
+    if entry~=nil then
+        entry=cleanWolDevice(entry)
+        if not entry then return false end
+    end
+    if not self:_savePanelSettings("wol_device_v1",entry or {}) then
+        if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"wol_device_v1",old or {}) end
+        return false
+    end
+    self:_cancelWolProbe()
+    self.wol_device=entry
+    self.wol_status=nil
+    self.wol_last_send=nil
+    return true
+end
+
+function DigitalClock:_showWolDialog()
+    if not self:_wolVisible() or self.wol_dialog then return end
+    self:_cancelWolProbe()
+    local ok,InputDialog=pcall(require,"ui/widget/inputdialog")
+    if not ok then self:_wolStatus("Cadastro indisponível");return end
+    local old=self.wol_device
+    local dialog
+    local function active()
+        return self.wol_dialog==dialog and self:_wolVisible() and self.wol_device==old
+    end
+    local function close()
+        if self.wol_dialog~=dialog then return end
+        self:_cancelWolDialog();self:_resetReturnTimer();self:_panelRedraw()
+    end
+    local function notice(message)
+        UIManager:show(InfoMessage:new{text=message,timeout=4})
+    end
+    dialog=InputDialog:new{
+        title="Notebook — MAC, IP opcional",
+        input=old and (old.mac..(old.ip and (", "..old.ip) or "")) or "",
+        input_type="text",
+        buttons={{{text="Cancelar",id="close",callback=close},
+            {text="Remover",callback=function()
+                if not active() then return end
+                if not self:_saveWolDevice(nil) then notice("Não foi possível salvar.");return end
+                close()
+            end},
+            {text="Salvar",is_enter_default=true,callback=function()
+                if not active() then return end
+                local entry=parseWolDevice(dialog:getInputText())
+                if not entry then notice("Digite o MAC do notebook. Se quiser verificar o estado, acrescente vírgula e IPv4 privado.");return end
+                if not self:_saveWolDevice(entry) then notice("Não foi possível salvar.");return end
+                close()
+            end}}},
+    }
+    local original=dialog.onCloseWidget
+    dialog.onCloseWidget=function(widget,...)
+        if self.wol_dialog==dialog then
+            self.wol_dialog=nil
+            if self:_wolVisible() then self:_resetReturnTimer();self:_panelRedraw() end
+        end
+        if original then return original(widget,...) end
+    end
+    self.wol_dialog=dialog;self:_cancelReturnTimer()
+    UIManager:show(dialog);dialog:onShowKeyboard()
+end
+
+function DigitalClock:_sendWol()
+    if not self:_wolVisible() or self.wol_dialog then return end
+    local entry=self.wol_device
+    local packet=entry and wolPacket(entry.mac)
+    if not packet then self:_wolStatus("Cadastre o MAC do notebook");return end
+    local route,reason=self:_wolRoute()
+    if not route then self:_wolStatus(reason);return end
+    -- If an optional status IP is configured, refuse transmission on a
+    -- different subnet. Broadcast itself never leaves the on-link network.
+    if entry.ip and entry.ip:sub(1,#route.prefix)~=route.prefix then
+        self:_wolStatus("Rede diferente do cadastro");return
+    end
+    local now=os.time()
+    if self.wol_last_send and now>=self.wol_last_send and now-self.wol_last_send<3 then return end
+    self:_cancelWolProbe()
+    local udp
+    local ok=pcall(function()
+        local socket=require("socket")
+        udp=assert(socket.udp())
+        assert(udp:settimeout(0))
+        assert(udp:setoption("broadcast",true))
+        assert(udp:sendto(packet,route.prefix.."255",9)==#packet)
+    end)
+    if udp then pcall(udp.close,udp) end
+    if ok then
+        self.wol_last_send=now
+        self:_wolStatus("Comando enviado · "..os.date("%H:%M"))
+    else self:_wolStatus("Falha no envio local") end
+end
+
+function DigitalClock:_verifyWol()
+    if not self:_wolVisible() or self.wol_dialog or self.wol_poll then return end
+    local entry=self.wol_device
+    if not entry or not entry.ip then self:_wolStatus("Cadastre um IP para verificar");return end
+    local route,reason=self:_wolRoute()
+    if not route then self:_wolStatus(reason);return end
+    local ip=privateMagicIP(entry.ip)
+    if not ip or ip:sub(1,#route.prefix)~=route.prefix then self:_wolStatus("Rede diferente do cadastro");return end
+    local neighbor=magicARP(route)[ip]
+    if neighbor and neighbor~=entry.mac then self:_wolStatus("IP pertence a outro dispositivo");return end
+    -- Bounded, read-only ICMP in a subprocess, never on the UI thread.
+    -- The command uses only the already validated canonical private IPv4.
+    -- A missing executable, filtered ICMP, stale IP or timeout is inconclusive.
+    local ok,pid,fd=pcall(ffiUtil.runInSubProcess,function(_,write_fd)
+        local rc=os.execute("ping -c 1 -W 1 "..ip.." >/dev/null 2>&1")
+        ffiUtil.writeToFD(write_fd,(rc==0 or rc==true) and "OK" or "NO",true)
+    end,true)
+    if not ok or type(pid)~="number" or pid<=0 or not fd then self:_wolStatus("Verificação indisponível");return end
+    self.wol_pid,self.wol_fd=pid,fd
+    self:_wolStatus("Verificando...")
+    local polls=0
+    local callback
+    callback=function()
+        if self.wol_poll~=callback then return end
+        local current=self:_wolVisible() and self:_wolRoute()
+        if self.wol_device~=entry or not current or current.iface~=route.iface or current.prefix~=route.prefix then
+            self:_cancelWolProbe();if self:_wolVisible() then self:_panelRedraw() end;return
+        end
+        if ffiUtil.isSubProcessDone(pid) then
+            local read,payload=pcall(ffiUtil.readAllFromFD,fd)
+            self.wol_pid,self.wol_fd,self.wol_poll=nil,nil,nil
+            if read and payload=="OK" and magicARP(current)[ip]==entry.mac then
+                self:_wolStatus("Respondeu à rede · "..os.date("%H:%M"))
+            else self:_wolStatus("Não confirmado · "..os.date("%H:%M")) end
+        elseif polls>=12 then
+            self:_cancelWolProbe();self:_wolStatus("Sem confirmação da rede")
+        else polls=polls+1;UIManager:scheduleIn(0.25,callback) end
+    end
+    self.wol_poll=callback;UIManager:scheduleIn(0.25,callback)
+end
+
 -- Power only: require registered MAC and matching on-link ARP before a write.
 -- ARP is a local safety check, not cryptographic authentication.
 magicPowerIdentity=function(entry)
@@ -2465,7 +2688,7 @@ end
 
 function DigitalClock:_resetReturnTimer()
     self:_cancelReturnTimer()
-    if self.magic_wizard or not self.panel_open or self.return_suspended or not self.preview or not self.preview.auto
+    if self.magic_wizard or self.wol_dialog or not self.panel_open or self.return_suspended or not self.preview or not self.preview.auto
         or (self.page == 1 and not self.settings_open) then return end
     local delay = self.preview.timeout
     local callback
@@ -2474,6 +2697,7 @@ function DigitalClock:_resetReturnTimer()
         self.returnTimer = nil
         if not self.panel_open or self.return_suspended or not self.preview.auto then return end
         self:_cancelMagicScan();self:_cancelMagicRefresh()
+        self:_cancelWolProbe()
         self.page, self.settings_open = 1, false
         self:_panelRedraw()
     end
@@ -2633,6 +2857,7 @@ function DigitalClock:setupAutoRefreshTime()
     self.onCloseWidget = function()
         if self.refresh_session~=session then return end
         self.refresh_session=nil
+        self:_cancelWolDialog();self:_cancelWolProbe()
         self:_cancelAutoLight()
         self:_cancelPanelCleanup()
         self.panel_open = false
@@ -2657,6 +2882,7 @@ function DigitalClock:setupAutoRefreshTime()
         self:_cancelAutoLight()
         self:_cancelPanelCleanup()
         self.return_suspended = true
+        self:_cancelWolDialog();self:_cancelWolProbe()
         closeBatteryWarning();self.battery_low_warned=false
         self:_clearPainterCache()
         self:_cancelMagicRefresh();self:_invalidateMagicStates()
@@ -2920,6 +3146,7 @@ local function settingsToggleRect(i)
     local t=SETTINGS_LAYOUT.toggle
     return t.x+((i-1)%2)*t.stepx,t.y+math.floor((i-1)/2)*t.stepy,t.w,t.h
 end
+local WOL_LAYOUT={power={x=746,y=217,w=212,h=131},edit={x=34,y=449,w=469,h=90},verify={x=522,y=449,w=469,h=90}}
 local MAGIC_LAYOUT={
     device={x=36,y=210,w=447,h=121,step=142},
     power={x=391,y=26,w=72,h=70},
@@ -2973,7 +3200,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(title,34,82,820,61,39,true,"left");motif()
     end
     local function dots()
-        for i=1,4 do dot(452+(i-1)*40,732,7,self.page==i) end
+        for i=1,5 do dot(432+(i-1)*40,732,7,self.page==i) end
     end
     local function battery()
         local ok,cap=pcall(function() return self.powerd:getCapacity() end)
@@ -3053,7 +3280,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.8.0",870,710,121,36,19,false,"right")
+        text("V1.9.0",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -3173,6 +3400,33 @@ function DigitalClock:_paintDisplay(bb,x,y)
         local function hm(n) return string.format("%02d:%02d",math.floor(n/60)%24,n%60) end
         weatherNote(34,671,450)
         text("Nascer ~"..hm(rise).." · Pôr ~"..hm(set),490,665,501,30,19,false,"right")
+    elseif self.page==5 then
+        header("Dispositivos")
+        card(34,181,957,229,26,pale)
+        -- Simple native e-ink laptop pictogram, no bitmap or extra assets.
+        outline(76,238,136,88,10,4,black)
+        roundfill(63,327,162,14,5,black)
+        rect(113,330,62,3,white)
+        text("Acer Nitro 5",255,217,465,63,44,true,"left")
+        local status=self.wol_status or (self.wol_device and "Pronto para ligar" or "Não cadastrado")
+        text(status,255,283,465,43,25,false,"left")
+        if self.wol_device then
+            text("Wake-on-LAN · Rede local",255,335,465,37,23,false,"left")
+        else text("Cadastre o endereço MAC",255,335,465,37,23,false,"left") end
+        local p=WOL_LAYOUT.power
+        card(p.x,p.y,p.w,p.h,20,self.wol_device and white or pale)
+        icon("power",p.x+84,p.y+17,44)
+        text("Ligar",p.x+8,p.y+72,p.w-16,47,31,true)
+        for _,v in ipairs({{WOL_LAYOUT.edit,"Cadastrar / editar"},{WOL_LAYOUT.verify,"Verificar estado"}}) do
+            local b=v[1]
+            card(b.x,b.y,b.w,b.h,18,white)
+            text(v[2],b.x+12,b.y,b.w-24,b.h,28,true)
+        end
+        if self.wol_device and not self.wol_device.ip then
+            text("IP opcional para verificar se o notebook responde.",34,561,957,50,23,false,"left")
+        elseif self.wol_device then
+            text("A ausência de resposta não confirma desligamento.",34,561,957,50,23,false,"left")
+        end
     else
         header("Previsão semanal")
         text(WEATHER_CITY.." · próximos 7 dias",34,145,957,42,25,false,"left")
@@ -3260,13 +3514,14 @@ end
 function DigitalClock:onPanelSwipe(_,ges)
     if not self.panel_open then return end
     if self.preview and self.preview.brightness_auto then self:_brightnessActivity() end
-    if self.magic_controls then return true end
+    if self.magic_controls or self.wol_dialog then return true end
     local was_visible=self:_magicVisible()
     ges=ges or _;local dir=ges and ges.direction
     if dir=="south" then self.settings_open=true
     elseif dir=="north" then self.settings_open=false
-    elseif not self.settings_open and dir=="west" then self.page=self.page%4+1
-    elseif not self.settings_open and dir=="east" then self.page=(self.page+2)%4+1 end
+    elseif not self.settings_open and dir=="west" then self.page=self.page%5+1
+    elseif not self.settings_open and dir=="east" then self.page=(self.page+3)%5+1 end
+    if self.wol_poll and not self:_wolVisible() then self:_cancelWolProbe() end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then
         self:_resetReturnTimer();self:_startMagicRefresh();return true
@@ -3276,7 +3531,7 @@ function DigitalClock:onPanelSwipe(_,ges)
 end
 function DigitalClock:onPanelHold()
     if self.preview and self.preview.brightness_auto then self:_brightnessActivity() end
-    if self.magic_controls then return true end
+    if self.magic_controls or self.wol_dialog then return true end
     if self.panel_open then return self:onTapClose() end
 end
 function DigitalClock:onPanelTap(_,ges)
@@ -3285,7 +3540,7 @@ function DigitalClock:onPanelTap(_,ges)
     if self.preview and self.preview.brightness_auto then self:_brightnessActivity() end
     local x=(ges.pos.x-(self.dimen.x or 0))*1024/self.dimen.w
     local y=(ges.pos.y-(self.dimen.y or 0))*758/self.dimen.h
-    if self:_handleMagicControlsTap(x,y) then return true end
+    if self.wol_dialog or self:_handleMagicControlsTap(x,y) then return true end
     local function inside(a,b,w,h) return x>=a and x<a+w and y>=b and y<b+h end
     local was_visible=self:_magicVisible()
     if self.settings_open then
@@ -3411,7 +3666,13 @@ function DigitalClock:onPanelTap(_,ges)
         end
     elseif self.page==1 and self.alert_hit and #self:_activeAlerts()>0 and inside(self.alert_hit[1],self.alert_hit[2],self.alert_hit[3],self.alert_hit[4]) then
         self:_showAlertDetails()
-    elseif y>=710 and x>=432 and x<592 then self.page=math.floor((x-432)/40)+1
+    elseif y>=710 and x>=412 and x<612 then self.page=math.floor((x-412)/40)+1
+    elseif self.page==5 then
+        local function hit(b) return inside(b.x,b.y,b.w,b.h) end
+        self:_resetReturnTimer()
+        if hit(WOL_LAYOUT.power) then self:_sendWol();return true end
+        if hit(WOL_LAYOUT.edit) then self:_showWolDialog();return true end
+        if hit(WOL_LAYOUT.verify) then self:_verifyWol();return true end
     elseif self.page==2 then
         for _,b in ipairs(MAGIC_LAYOUT.group) do
             if inside(b.x,b.y,b.w,b.h) then
@@ -3437,6 +3698,7 @@ function DigitalClock:onPanelTap(_,ges)
         end
         self:_refreshMagicAfterInteraction()
     end
+    if self.wol_poll and not self:_wolVisible() then self:_cancelWolProbe() end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then
         self:_resetReturnTimer();self:_updateNightTheme();self:_startMagicRefresh();return true
