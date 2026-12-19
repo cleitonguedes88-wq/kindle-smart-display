@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.9.6 (base V1.9.5; bounded rendering reuse and local runtime metrics).
+-- Kindle Smart Display — V1.10.0 (base V1.9.6; selectable visual themes and Editorial preview).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -417,9 +417,27 @@ function DigitalClock:_updateNightTheme(now)
     return changed
 end
 
+-- Built-in, data-only theme registry. New themes travel in the same signed OTA
+-- payload; never load arbitrary Lua or external assets from a preference.
+local KSD_THEMES={
+    {id="classic",name="Clássico",description="Relógio em cartões · visual original",
+        motif=true,weather={568,144},date={568,144}},
+    {id="editorial",name="Editorial",description="Tipografia ampla · linhas finas",
+        motif=false,clock={40,68,944,280},weather={448,264},date={350,98}},
+}
+local function themeSpec(id)
+    for _,theme in ipairs(KSD_THEMES) do
+        if theme.id==id then return theme end
+    end
+    return KSD_THEMES[1]
+end
+function DigitalClock:_themeSpec()
+    return themeSpec(self.preview and self.preview.theme)
+end
+
 local function defaultPreferences()
     return {wifi=true, night=true, eco=true, auto=true, startup=true, alerts=true,
-        brightness=30, brightness_auto=true, timeout=60, interval=30, night_mode="auto"}
+        brightness=30, brightness_auto=true, timeout=60, interval=30, night_mode="auto",theme="classic"}
 end
 
 function DigitalClock:_loadPanelPreferences()
@@ -441,6 +459,7 @@ function DigitalClock:_loadPanelPreferences()
         return
     end
     if type(saved) ~= "table" then return end
+    self.preview.theme=themeSpec(saved.theme).id
     for k, v in pairs(self.preview) do
         if type(v) == "boolean" and type(saved[k]) == "boolean" then self.preview[k] = saved[k] end
     end
@@ -481,6 +500,27 @@ function DigitalClock:_savePreferences()
         text="Não foi possível confirmar que a configuração foi salva. A alteração vale nesta sessão.",
         timeout=5})
     return false
+end
+
+-- Apply visuals only. All device/scene preferences are kept in the same snapshot.
+function DigitalClock:_selectTheme(id)
+    if themeSpec(id).id~=id or not self.panel_open or self.return_suspended then return false end
+    local changed=self:_themeSpec().id~=id
+    self.preview.theme=id
+    if changed then
+        self:_savePreferences()
+        self:_clearPainterCache()
+        self.visual_header_key,self.visual_weather_key=nil,nil
+        self.visual_forecast_tick_key=nil
+        self.last_digit_time=os.date("%H%M")
+        self:_updateClockRegions()
+    end
+    self.theme_picker=false
+    self.settings_open=false
+    self.page=1
+    self:_resetReturnTimer()
+    self:_panelRedraw(true)
+    return true
 end
 
 function DigitalClock:_preferencesStatus()
@@ -696,7 +736,7 @@ function DigitalClock:showClock()
         return
     end
     self.panel_open = true
-    self.page, self.settings_open = 1, false
+    self.page, self.settings_open, self.theme_picker = 1, false, false
     self.return_suspended = false
     self:_cancelReturnTimer()
     self.lights = {{name="Cabeceira"},{name="Mesa"},{name="Parede"}}
@@ -725,17 +765,13 @@ function DigitalClock:showClock()
     self.last_digit_time=os.date("%H%M")
     self.visual_weather_text=WEATHER_CITY .. " | Consultando previsão..."
     self.visual_layout_key="1:false:"..tostring(self.night_active)
+    if self.preview.theme~="classic" then self.visual_layout_key=self.visual_layout_key..":"..self.preview.theme end
     self.visual_painter_cache=nil
     self.visual_stats={started=os.time(),paints=0,cpu_samples=0,cpu_sum=0,cpu_peak=0}
     self.visual_partial_ticks=0
     self.visual_header_key,self.visual_weather_key=nil,nil
     self.visual_forecast_tick_key=nil
-    local function visualRegion(y,h)
-        local top=math.floor(y*self.dimen.h/758)
-        return Geom:new{x=0,y=top,w=self.dimen.w,h=math.ceil((y+h)*self.dimen.h/758)-top}
-    end
-    self.weather_dimen=visualRegion(568,144)
-    self.date_dimen=visualRegion(568,144)
+    self:_updateClockRegions()
     self.powerd = Device:getPowerDevice()
     self:_cancelAutoLight()
     self.frontlight_percent=nil
@@ -748,6 +784,18 @@ function DigitalClock:showClock()
     if not self:_applyWifi(self.preview.wifi, false) then
         self:_queueWeather(self:_weatherDelay())
     end
+end
+
+function DigitalClock:_updateClockRegions()
+    local theme=self:_themeSpec()
+    local function visualRegion(bounds)
+        local y,h=bounds[1],bounds[2]
+        local top=math.floor(y*self.dimen.h/758)
+        return Geom:new{x=self.dimen.x or 0,y=(self.dimen.y or 0)+top,
+            w=self.dimen.w,h=math.ceil((y+h)*self.dimen.h/758)-top}
+    end
+    self.weather_dimen=visualRegion(theme.weather)
+    self.date_dimen=visualRegion(theme.date)
 end
 
 function DigitalClock:_setWeatherText(text, code)
@@ -2910,6 +2958,7 @@ function DigitalClock:_resetReturnTimer()
         self:_cancelMagicScan();self:_cancelMagicRefresh()
         self:_cancelWolMonitor()
         self.page, self.settings_open = 1, false
+        self.theme_picker=false
         self:_panelRedraw()
     end
     self.returnTimer = callback
@@ -2932,8 +2981,13 @@ function DigitalClock:_updateClockDigits(time_string)
     end
     if count==0 then return 0,nil end
     local sx,sy=self.dimen.w/1024,self.dimen.h/758
+    local y,h=CLOCK_CARD.y,CLOCK_CARD.h
+    local bounds=self:_themeSpec().clock
+    -- Text HH:MM is measured as one glyph run in Editorial. Repaint its
+    -- whole rectangle rather than the four independent classic digit cards.
+    if bounds then left,y,right,h=bounds[1],bounds[2],bounds[1]+bounds[3],bounds[4] end
     local x0,x1=math.floor(left*sx),math.ceil(right*sx)
-    local y0,y1=math.floor(CLOCK_CARD.y*sy),math.ceil((CLOCK_CARD.y+CLOCK_CARD.h)*sy)
+    local y0,y1=math.floor(y*sy),math.ceil((y+h)*sy)
     return count,Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0}
 end
 
@@ -2973,6 +3027,7 @@ end
 
 function DigitalClock:_refreshTimedPage(now)
     if self.settings_open then
+        if self.theme_picker then self:_dirtyTimedRegion(0,0,1024,66);return end
         -- Time/date, Wi-Fi state, alert status and footer can change independently.
         -- Frontlight changes retain their own slider-specific invalidation.
         self.visual_forecast_tick_key=nil
@@ -3116,6 +3171,7 @@ function DigitalClock:setupAutoRefreshTime()
         self:_cancelAutoLight()
         self:_cancelPanelCleanup()
         self.panel_open = false
+        self.theme_picker=false
         closeBatteryWarning();self.battery_low_warned=false
         self.covers_fullscreen=false
         self:_clearPainterCache()
@@ -3138,6 +3194,7 @@ function DigitalClock:setupAutoRefreshTime()
         self:_cancelAutoLight()
         self:_cancelPanelCleanup()
         self.return_suspended = true
+        self.theme_picker=false
         self:_cancelWolDialog();self:_cancelWolMonitor()
         closeBatteryWarning();self.battery_low_warned=false
         self:_clearPainterCache()
@@ -3435,6 +3492,9 @@ local function panelGray(level)
     return level>=8 and Blitbuffer.COLOR_GRAY or Blitbuffer.COLOR_BLACK
 end
 local SETTINGS_LAYOUT={
+    theme={x=592,y=85,w=399,h=55},
+    theme_cards={x=34,y=180,w=469,h=416,step=488},
+    theme_back={x=34,y=627,w=957,h=61},
     mode={x=34,y=190,w=306,h=77,step=322,values={"day","night","auto"}},
     toggle={x=34,y=289,w=469,h=67,stepx=488,stepy=77,
         keys={"wifi","eco","auto","startup","alerts","brightness_auto"}},
@@ -3475,7 +3535,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
     if not self.panel_open or not self[1] then return end
     self.dimen.x,self.dimen.y=x,y
     local cache=self.visual_painter_cache
-    local layout=self.settings_open and "settings" or tostring(self.page)
+    local layout=self.theme_picker and "themes" or (self.settings_open and "settings" or tostring(self.page))
     local slot_mode=self.settings_open or self.page==3 or self.page==4
     if not cache or cache.w~=self.dimen.w or cache.h~=self.dimen.h then
         self:_clearPainterCache()
@@ -3494,6 +3554,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
     local rect,frame,text,icon,dot,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h,cache)
     local white,black=Blitbuffer.COLOR_WHITE,Blitbuffer.COLOR_BLACK
     local pale,edge=panelGray(14),panelGray(11)
+    local theme=self:_themeSpec()
     local function line(x,y,w) rect(x,y,w,1,edge) end
     local function card(x,y,w,h,r,fill,border)
         roundfill(x,y,w,h,r,border or edge)
@@ -3508,7 +3569,8 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(date,34,10,800,48,27,true,"left")
         text(os.date("%H:%M"),880,10,111,48,31,true,"right")
         line(34,65,957)
-        text(title,34,82,820,61,39,true,"left");motif()
+        text(title,34,82,self.settings_open and not self.theme_picker and 530 or 820,61,39,true,"left")
+        if theme.motif and not self.settings_open then motif() end
     end
     local function dots()
         for i=1,5 do dot(432+(i-1)*40,732,7,self.page==i) end
@@ -3529,8 +3591,53 @@ function DigitalClock:_paintDisplay(bb,x,y)
         if msg then text(msg,x,y,w,22,17,false,"left") end
     end
     rect(0,0,1024,758,white)
+    if self.settings_open and self.theme_picker then
+        header("Temas")
+        -- Two previews fit comfortably on the six-inch landscape display.
+        -- Selection is local and immediately returns to the clock.
+        local first=(self.theme_picker_page or 1)*2-1
+        local tc=SETTINGS_LAYOUT.theme_cards
+        for index=first,math.min(first+1,#KSD_THEMES) do
+            local item=KSD_THEMES[index]
+            local xx=tc.x+(index-first)*tc.step
+            local selected=theme.id==item.id
+            card(xx,tc.y,tc.w,tc.h,22,white,selected and black or edge)
+            if selected then outline(xx,tc.y,tc.w,tc.h,22,3,black) end
+            if item.id=="classic" then
+                for n=1,4 do
+                    local bx=xx+25+(n-1)*102+(n>2 and 12 or 0)
+                    outline(bx,227,87,150,13,2,black)
+                    text(("2045"):sub(n,n),bx+3,230,81,144,105,true)
+                end
+                dot(xx+229,281,5,true);dot(xx+229,323,5,true)
+            else
+                text("20:45",xx+28,221,410,152,130,true,"left")
+                text("Sábado, 19 de dezembro",xx+28,375,410,42,25,false,"left")
+                line(xx+28,430,413)
+            end
+            text(item.name,xx+24,463,421,53,37,true,"left")
+            text(item.description,xx+24,514,421,34,23,false,"left")
+            text(selected and "Selecionado" or "Toque para aplicar",xx+24,551,421,34,23,true,"left")
+        end
+        if #KSD_THEMES>2 then
+            frame(34,627,200,61,14)
+            text("Anterior",34,627,200,61,24,true)
+            frame(244,627,537,61,14)
+            text("Voltar",244,627,537,61,27,true)
+            frame(791,627,200,61,14)
+            text("Próximo",791,627,200,61,24,true)
+        else
+            frame(34,627,957,61,14)
+            text("Voltar às configurações",34,627,957,61,27,true)
+        end
+        return
+    end
     if self.settings_open then
         header("Configurações")
+        local t=SETTINGS_LAYOUT.theme
+        frame(t.x,t.y,t.w,t.h,14)
+        text("Tema: "..theme.name,t.x+15,t.y,t.w-53,t.h,26,true,"left")
+        icon("ksd_chevron",t.x+t.w-42,t.y+13,29)
         text("Modo de exibição",34,142,957,42,29,true,"left")
         local m=SETTINGS_LAYOUT.mode
         local names={"Dia","Noite","Automático"}
@@ -3591,18 +3698,53 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.9.6",870,710,121,36,19,false,"right")
+        text("V1.10.0",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
-        text("Kindle",34,9,99,49,31,true,"left")
-        text("Smart Display",134,9,500,49,31,false,"left")
+        if theme.motif then
+            text("Kindle",34,9,99,49,31,true,"left")
+            text("Smart Display",134,9,500,49,31,false,"left")
+        end
         icon("wifi",817,20,30);rect(860,15,1,36,edge)
         local charge=battery();local percent=tonumber(charge:match("^(%d+)%%$"))
         frame(874,24,35,20,3);rect(910,30,3,8)
         if percent then rect(878,28,27*math.max(0,math.min(100,percent))/100,12) end
         text(charge,920,12,71,43,24,false,"right")
         if self:_wifiConnected()~=true then rect(814,34,37,2) end
+        if theme.id=="editorial" then
+            -- Editorial first iteration: real date, weather and alerts;
+            -- no fabricated agenda entry, external service or image.
+            local bounds=theme.clock
+            text(os.date("%H:%M"),bounds[1],bounds[2],bounds[3],bounds[4],284,true,"left")
+            local date=self:_getDateString()
+            local main,holiday=date:match("^([^\n]*)\n(.*)$")
+            text(main or date,44,350,936,55,40,false,"left")
+            if holiday then text(holiday,44,407,936,34,24,false,"left") end
+            line(44,449,936)
+            icon(iconFor(c[3],c[10]),44,473,80)
+            text(unit(c[2],"°"),144,458,223,111,90,true,"left")
+            rect(384,475,1,77,edge)
+            text(labelFor(c[3]),410,459,570,63,36,false,"left")
+            text(WEATHER_CITY,410,524,570,45,25,false,"left")
+            weatherNote(44,570,936)
+            line(44,603,936)
+            text("Máxima",44,613,181,40,25,false,"left")
+            text(unit(c[5],"°"),230,606,200,54,43,true,"left")
+            rect(512,613,1,46,edge)
+            text("Mínima",544,613,181,40,25,false,"left")
+            text(unit(c[4],"°"),730,606,250,54,43,true,"left")
+            self.alert_hit=nil
+            local active=self:_activeAlerts()
+            if #active>0 then
+                local a=active[1]
+                card(44,669,936,36,9,pale,edge)
+                icon("alert",55,675,24)
+                text((self:_alertsStale() and "Aviso anterior · " or "INMET · ")..a[3].." · "..a[4].." · Toque",90,669,878,36,20,true)
+                self.alert_hit={44,669,936,36}
+            end
+            dots();return
+        end
         -- Same compact motif as the other pages; no background arcs.
         motif()
         local hm=os.date("%H%M")
@@ -3825,6 +3967,8 @@ end
 function DigitalClock:_panelRedraw(force_full)
     if not self.panel_open or self.return_suspended then return end
     local key=tostring(self.page)..":"..tostring(self.settings_open)..":"..tostring(self.night_active)
+    if self.preview and self.preview.theme and self.preview.theme~="classic" then key=key..":"..self.preview.theme end
+    if self.theme_picker then key=key..":themes" end
     local changed=self.visual_layout_key~=key
     self.visual_layout_key=key
     if changed or force_full then self.visual_forecast_tick_key=nil end
@@ -3842,6 +3986,13 @@ function DigitalClock:onPanelSwipe(_,ges)
     if self.magic_controls or self.wol_dialog then return true end
     local was_visible=self:_magicVisible()
     ges=ges or _;local dir=ges and ges.direction
+    if self.theme_picker then
+        if dir=="north" then
+            self.theme_picker=false
+            self:_resetReturnTimer();self:_panelRedraw(true)
+        else self:_resetReturnTimer() end
+        return true
+    end
     if dir=="south" then self.settings_open=true
     elseif dir=="north" then self.settings_open=false
     elseif not self.settings_open and dir=="west" then self.page=self.page%5+1
@@ -4062,7 +4213,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.9.6","Consulta local · nenhum envio pela rede",""}
+    local lines={"Kindle Smart Display V1.10.0","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -4191,6 +4342,32 @@ function DigitalClock:onPanelTap(_,ges)
     local function inside(a,b,w,h) return x>=a and x<a+w and y>=b and y<b+h end
     local was_visible=self:_magicVisible()
     if self.settings_open then
+        if self.theme_picker then
+            local first=(self.theme_picker_page or 1)*2-1
+            local tc=SETTINGS_LAYOUT.theme_cards
+            for index=first,math.min(first+1,#KSD_THEMES) do
+                if inside(tc.x+(index-first)*tc.step,tc.y,tc.w,tc.h) then
+                    self:_selectTheme(KSD_THEMES[index].id);return true
+                end
+            end
+            if #KSD_THEMES>2 and (inside(34,627,200,61) or inside(791,627,200,61)) then
+                local step=x<234 and -1 or 1
+                self.theme_picker_page=math.max(1,math.min(math.ceil(#KSD_THEMES/2),(self.theme_picker_page or 1)+step))
+                self:_resetReturnTimer();self:_panelRedraw(true);return true
+            end
+            local back=SETTINGS_LAYOUT.theme_back
+            if inside(back.x,back.y,back.w,back.h) then
+                self.theme_picker=false
+                self:_resetReturnTimer();self:_panelRedraw(true)
+            else self:_resetReturnTimer() end
+            return true
+        end
+        local t=SETTINGS_LAYOUT.theme
+        if inside(t.x,t.y,t.w,t.h) then
+            self.theme_picker=true
+            self.theme_picker_page=1
+            self:_resetReturnTimer();self:_panelRedraw(true);return true
+        end
         if self.preferences_unsaved and self.persistence and inside(28,707,400,40) then
             self:_savePreferences();self:_resetReturnTimer();self:_panelRedraw();return true
         end
