@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.9.1 (base V1.9.0; Wake-on-LAN UDP compatibility).
+-- Kindle Smart Display — V1.9.2 (base V1.9.1; automatic local device status).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -1396,8 +1396,15 @@ function DigitalClock:_wolRoute()
 end
 
 function DigitalClock:_wolStatus(message)
+    if self.wol_status==message then return end
     self.wol_status=message
-    if self:_wolVisible() then self:_panelRedraw() end
+    if self:_wolVisible() and not self.wol_dialog then
+        local sx,sy=self.dimen.w/1024,self.dimen.h/758
+        local x,y=math.floor(255*sx),math.floor(283*sy)
+        UIManager:setDirty(self,"ui",Geom:new{
+            x=(self.dimen.x or 0)+x,y=(self.dimen.y or 0)+y,
+            w=math.ceil(720*sx)-x,h=math.ceil(326*sy)-y})
+    end
 end
 
 function DigitalClock:_cancelWolProbe()
@@ -1413,7 +1420,57 @@ function DigitalClock:_cancelWolProbe()
         end)
         if fd then pcall(ffiUtil.readAllFromFD,fd) end
     end
-    if self.wol_status=="Verificando..." then self.wol_status=nil end
+end
+
+function DigitalClock:_cancelWolNext()
+    if self.wol_next then UIManager:unschedule(self.wol_next);self.wol_next=nil end
+end
+
+function DigitalClock:_cancelWolMonitor()
+    self:_cancelWolNext();self:_cancelWolProbe()
+    self.wol_boot_start=nil
+    self.wol_misses=0
+    self.wol_status=nil
+end
+
+function DigitalClock:_wolBooting()
+    local age=self.wol_boot_start and os.time()-self.wol_boot_start
+    if age and age>=0 and age<60 then return true end
+    self.wol_boot_start=nil
+    return false
+end
+
+function DigitalClock:_queueWolCheck(delay)
+    self:_cancelWolNext()
+    if not self:_wolVisible() or self.wol_dialog or not self.wol_device or not self.wol_device.ip then return end
+    local callback
+    callback=function()
+        if self.wol_next~=callback then return end
+        self.wol_next=nil
+        self:_verifyWol()
+    end
+    self.wol_next=callback
+    UIManager:scheduleIn(delay,callback)
+end
+
+function DigitalClock:_startWolMonitor()
+    if not self:_wolVisible() or self.wol_dialog or self.wol_next or self.wol_poll then return end
+    if self.wol_device and self.wol_device.ip then self:_verifyWol() end
+end
+
+function DigitalClock:_wolProbeResult(confirmed)
+    if confirmed then
+        self.wol_boot_start=nil;self.wol_misses=0
+        self:_wolStatus("Ligado")
+    elseif self:_wolBooting() then
+        self:_wolStatus("Inicializando")
+    else
+        self.wol_misses=(self.wol_misses or 0)+1
+        if self.wol_status~="Ligado" or self.wol_misses>=2 then
+            self:_wolStatus("Não detectado")
+        end
+    end
+    self:_queueWolCheck(self:_wolBooting() and 3 or 15)
 end
 
 function DigitalClock:_cancelWolDialog()
@@ -1432,7 +1489,7 @@ function DigitalClock:_saveWolDevice(entry)
         if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"wol_device_v1",old or {}) end
         return false
     end
-    self:_cancelWolProbe()
+    self:_cancelWolMonitor()
     self.wol_device=entry
     self.wol_status=nil
     self.wol_last_send=nil
@@ -1441,9 +1498,9 @@ end
 
 function DigitalClock:_showWolDialog()
     if not self:_wolVisible() or self.wol_dialog then return end
-    self:_cancelWolProbe()
+    self:_cancelWolMonitor()
     local ok,InputDialog=pcall(require,"ui/widget/inputdialog")
-    if not ok then self:_wolStatus("Cadastro indisponível");return end
+    if not ok then self:_wolStatus("Cadastro indisponível");self:_queueWolCheck(15);return end
     local old=self.wol_device
     local dialog
     local function active()
@@ -1451,7 +1508,7 @@ function DigitalClock:_showWolDialog()
     end
     local function close()
         if self.wol_dialog~=dialog then return end
-        self:_cancelWolDialog();self:_resetReturnTimer();self:_panelRedraw()
+        self:_cancelWolDialog();self:_resetReturnTimer();self:_panelRedraw();self:_startWolMonitor()
     end
     local function notice(message)
         UIManager:show(InfoMessage:new{text=message,timeout=4})
@@ -1478,7 +1535,7 @@ function DigitalClock:_showWolDialog()
     dialog.onCloseWidget=function(widget,...)
         if self.wol_dialog==dialog then
             self.wol_dialog=nil
-            if self:_wolVisible() then self:_resetReturnTimer();self:_panelRedraw() end
+            if self:_wolVisible() then self:_resetReturnTimer();self:_panelRedraw();self:_startWolMonitor() end
         end
         if original then return original(widget,...) end
     end
@@ -1500,7 +1557,7 @@ function DigitalClock:_sendWol()
     end
     local now=os.time()
     if self.wol_last_send and now>=self.wol_last_send and now-self.wol_last_send<3 then return end
-    self:_cancelWolProbe()
+    self:_cancelWolNext();self:_cancelWolProbe()
     local udp,stage
     self.wol_last_send=now
     local ok,err=pcall(function()
@@ -1532,49 +1589,62 @@ function DigitalClock:_sendWol()
     end)
     if udp then pcall(udp.close,udp) end
     if ok then
-        self:_wolStatus("Comando enviado · "..os.date("%H:%M"))
+        if entry.ip then
+            self.wol_boot_start=now;self.wol_misses=0
+            self:_wolStatus("Inicializando")
+            self:_queueWolCheck(1)
+        else
+            self:_wolStatus("Comando enviado · "..os.date("%H:%M"))
+        end
     else
         logger.warn("Kindle Smart Display: Wake-on-LAN UDP failed",stage,err)
-        self:_wolStatus("Falha UDP · "..(stage or "Inicializar"))
+        self.wol_boot_start=nil;self:_wolStatus("Falha UDP · "..(stage or "Inicializar"))
+        self:_queueWolCheck(15)
     end
 end
 
 function DigitalClock:_verifyWol()
     if not self:_wolVisible() or self.wol_dialog or self.wol_poll then return end
+    self:_cancelWolNext()
     local entry=self.wol_device
     if not entry or not entry.ip then self:_wolStatus("Cadastre um IP para verificar");return end
+    local function unavailable(message)
+        self.wol_misses=0
+        self:_wolStatus(message)
+        self:_queueWolCheck(15)
+    end
     local route,reason=self:_wolRoute()
-    if not route then self:_wolStatus(reason);return end
+    if not route then unavailable(reason);return end
     local ip=privateMagicIP(entry.ip)
-    if not ip or ip:sub(1,#route.prefix)~=route.prefix then self:_wolStatus("Rede diferente do cadastro");return end
+    if not ip or ip:sub(1,#route.prefix)~=route.prefix then unavailable("Rede diferente do cadastro");return end
     local neighbor=magicARP(route)[ip]
-    if neighbor and neighbor~=entry.mac then self:_wolStatus("IP pertence a outro dispositivo");return end
-    -- Bounded, read-only ICMP in a subprocess, never on the UI thread.
-    -- The command uses only the already validated canonical private IPv4.
-    -- A missing executable, filtered ICMP, stale IP or timeout is inconclusive.
+    if neighbor and neighbor~=entry.mac then unavailable("IP pertence a outro dispositivo");return end
+    -- Bounded, read-only ICMP in a subprocess; never sends a wake packet.
     local ok,pid,fd=pcall(ffiUtil.runInSubProcess,function(_,write_fd)
         local rc=os.execute("ping -c 1 -W 1 "..ip.." >/dev/null 2>&1")
         ffiUtil.writeToFD(write_fd,(rc==0 or rc==true) and "OK" or "NO",true)
     end,true)
-    if not ok or type(pid)~="number" or pid<=0 or not fd then self:_wolStatus("Verificação indisponível");return end
+    if not ok or type(pid)~="number" or pid<=0 or not fd then unavailable("Verificação indisponível");return end
     self.wol_pid,self.wol_fd=pid,fd
-    self:_wolStatus("Verificando...")
+    if not self.wol_status then self:_wolStatus("Verificando...") end
     local polls=0
     local callback
     callback=function()
         if self.wol_poll~=callback then return end
-        local current=self:_wolVisible() and self:_wolRoute()
+        local current=self:_wolVisible() and not self.wol_dialog and self:_wolRoute()
         if self.wol_device~=entry or not current or current.iface~=route.iface or current.prefix~=route.prefix then
-            self:_cancelWolProbe();if self:_wolVisible() then self:_panelRedraw() end;return
+            self:_cancelWolProbe()
+            if self:_wolVisible() and not self.wol_dialog then unavailable("Rede alterada; verificando") end
+            return
         end
         if ffiUtil.isSubProcessDone(pid) then
             local read,payload=pcall(ffiUtil.readAllFromFD,fd)
             self.wol_pid,self.wol_fd,self.wol_poll=nil,nil,nil
-            if read and payload=="OK" and magicARP(current)[ip]==entry.mac then
-                self:_wolStatus("Respondeu à rede · "..os.date("%H:%M"))
-            else self:_wolStatus("Não confirmado · "..os.date("%H:%M")) end
+            local observed=magicARP(current)[ip]
+            if observed and observed~=entry.mac then unavailable("IP pertence a outro dispositivo")
+            else self:_wolProbeResult(read and payload=="OK" and observed==entry.mac) end
         elseif polls>=12 then
-            self:_cancelWolProbe();self:_wolStatus("Sem confirmação da rede")
+            self:_cancelWolProbe();self:_wolProbeResult(false)
         else polls=polls+1;UIManager:scheduleIn(0.25,callback) end
     end
     self.wol_poll=callback;UIManager:scheduleIn(0.25,callback)
@@ -2720,7 +2790,7 @@ function DigitalClock:_resetReturnTimer()
         self.returnTimer = nil
         if not self.panel_open or self.return_suspended or not self.preview.auto then return end
         self:_cancelMagicScan();self:_cancelMagicRefresh()
-        self:_cancelWolProbe()
+        self:_cancelWolMonitor()
         self.page, self.settings_open = 1, false
         self:_panelRedraw()
     end
@@ -2880,7 +2950,7 @@ function DigitalClock:setupAutoRefreshTime()
     self.onCloseWidget = function()
         if self.refresh_session~=session then return end
         self.refresh_session=nil
-        self:_cancelWolDialog();self:_cancelWolProbe()
+        self:_cancelWolDialog();self:_cancelWolMonitor()
         self:_cancelAutoLight()
         self:_cancelPanelCleanup()
         self.panel_open = false
@@ -2905,7 +2975,7 @@ function DigitalClock:setupAutoRefreshTime()
         self:_cancelAutoLight()
         self:_cancelPanelCleanup()
         self.return_suspended = true
-        self:_cancelWolDialog();self:_cancelWolProbe()
+        self:_cancelWolDialog();self:_cancelWolMonitor()
         closeBatteryWarning();self.battery_low_warned=false
         self:_clearPainterCache()
         self:_cancelMagicRefresh();self:_invalidateMagicStates()
@@ -2930,6 +3000,7 @@ function DigitalClock:setupAutoRefreshTime()
         self.autoRefreshDate()
         self.autoCheckBatteryLevel()
         self:_startMagicRefresh()
+        self:_startWolMonitor()
         self:_panelRedraw(true)
     end
 
@@ -3303,7 +3374,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.9.1",870,710,121,36,19,false,"right")
+        text("V1.9.2",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -3544,7 +3615,8 @@ function DigitalClock:onPanelSwipe(_,ges)
     elseif dir=="north" then self.settings_open=false
     elseif not self.settings_open and dir=="west" then self.page=self.page%5+1
     elseif not self.settings_open and dir=="east" then self.page=(self.page+3)%5+1 end
-    if self.wol_poll and not self:_wolVisible() then self:_cancelWolProbe() end
+    if self.page==5 and not self.settings_open then self:_startWolMonitor()
+    elseif self.wol_poll or self.wol_next or self.wol_status then self:_cancelWolMonitor() end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then
         self:_resetReturnTimer();self:_startMagicRefresh();return true
@@ -3721,7 +3793,8 @@ function DigitalClock:onPanelTap(_,ges)
         end
         self:_refreshMagicAfterInteraction()
     end
-    if self.wol_poll and not self:_wolVisible() then self:_cancelWolProbe() end
+    if self.page==5 and not self.settings_open then self:_startWolMonitor()
+    elseif self.wol_poll or self.wol_next or self.wol_status then self:_cancelWolMonitor() end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then
         self:_resetReturnTimer();self:_updateNightTheme();self:_startMagicRefresh();return true
