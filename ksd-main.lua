@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.0 (base V1.9.6; selectable visual themes and Editorial preview).
+-- Kindle Smart Display — V1.10.1 (base V1.10.0; full Editorial theme with shared control geometry).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -3555,6 +3555,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
     local white,black=Blitbuffer.COLOR_WHITE,Blitbuffer.COLOR_BLACK
     local pale,edge=panelGray(14),panelGray(11)
     local theme=self:_themeSpec()
+    local editorial=theme.id=="editorial"
     local function line(x,y,w) rect(x,y,w,1,edge) end
     local function card(x,y,w,h,r,fill,border)
         roundfill(x,y,w,h,r,border or edge)
@@ -3566,10 +3567,10 @@ function DigitalClock:_paintDisplay(bb,x,y)
     end
     local function header(title)
         local date=self:_getDateString():match("^[^\n]+")
-        text(date,34,10,800,48,27,true,"left")
+        text(date,34,10,800,48,editorial and 25 or 27,not editorial,"left")
         text(os.date("%H:%M"),880,10,111,48,31,true,"right")
         line(34,65,957)
-        text(title,34,82,self.settings_open and not self.theme_picker and 530 or 820,61,39,true,"left")
+        text(title,34,82,self.settings_open and not self.theme_picker and 530 or 820,61,editorial and 52 or 39,true,"left")
         if theme.motif and not self.settings_open then motif() end
     end
     local function dots()
@@ -3601,8 +3602,14 @@ function DigitalClock:_paintDisplay(bb,x,y)
             local item=KSD_THEMES[index]
             local xx=tc.x+(index-first)*tc.step
             local selected=theme.id==item.id
-            card(xx,tc.y,tc.w,tc.h,22,white,selected and black or edge)
-            if selected then outline(xx,tc.y,tc.w,tc.h,22,3,black) end
+            if editorial then
+                if index>first then rect(xx-10,tc.y,1,tc.h,edge) end
+                if selected then rect(xx+24,tc.y+tc.h-3,tc.w-48,3,black)
+                else line(xx+24,tc.y+tc.h-1,tc.w-48) end
+            else
+                card(xx,tc.y,tc.w,tc.h,22,white,selected and black or edge)
+                if selected then outline(xx,tc.y,tc.w,tc.h,22,3,black) end
+            end
             if item.id=="classic" then
                 for n=1,4 do
                     local bx=xx+25+(n-1)*102+(n>2 and 12 or 0)
@@ -3627,7 +3634,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
             frame(791,627,200,61,14)
             text("Próximo",791,627,200,61,24,true)
         else
-            frame(34,627,957,61,14)
+            if editorial then line(34,687,957) else frame(34,627,957,61,14) end
             text("Voltar às configurações",34,627,957,61,27,true)
         end
         return
@@ -3635,7 +3642,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
     if self.settings_open then
         header("Configurações")
         local t=SETTINGS_LAYOUT.theme
-        frame(t.x,t.y,t.w,t.h,14)
+        if editorial then line(t.x,t.y+t.h-1,t.w) else frame(t.x,t.y,t.w,t.h,14) end
         text("Tema: "..theme.name,t.x+15,t.y,t.w-53,t.h,26,true,"left")
         icon("ksd_chevron",t.x+t.w-42,t.y+13,29)
         text("Modo de exibição",34,142,957,42,29,true,"left")
@@ -3644,10 +3651,16 @@ function DigitalClock:_paintDisplay(bb,x,y)
         local icons={"sun","moon","clock"}
         for i,v in ipairs(m.values) do
             local xx=m.x+(i-1)*m.step;local on=self.preview.night_mode==v
-            card(xx,m.y,m.w,m.h,20,on and panelGray(13) or white,on and black or edge)
-            if on then outline(xx,m.y,m.w,m.h,20,2,black) end
-            icon(icons[i],xx+22,m.y+22,32)
-            text(names[i],xx+75,m.y,m.w-88,m.h,28,true,"left")
+            if editorial then
+                text(names[i],xx+5,m.y,m.w-10,m.h-5,32,on)
+                if on then rect(xx,m.y+m.h-4,m.w,4,black)
+                else line(xx,m.y+m.h-1,m.w) end
+            else
+                card(xx,m.y,m.w,m.h,20,on and panelGray(13) or white,on and black or edge)
+                if on then outline(xx,m.y,m.w,m.h,20,2,black) end
+                icon(icons[i],xx+22,m.y+22,32)
+                text(names[i],xx+75,m.y,m.w-88,m.h,28,true,"left")
+            end
         end
         names={"Wi-Fi","Economia de energia","Retorno automático","Inicialização automática","Alertas do clima","Brilho automático"}
         icons={"wifi","leaf","clock","power","alert","sun"}
@@ -3662,10 +3675,16 @@ function DigitalClock:_paintDisplay(bb,x,y)
                 elseif state then status="Conectado"
                 elseif self.preview.wifi and (self.wifi_waits or 0)>0 then status="Conectando..." end
             elseif k=="alerts" then status=self:_alertStatus() end
-            card(xx,yy,ww,hh,18,pale)
-            icon(icons[i],xx+16,yy+21,26)
-            text(names[i],xx+56,yy+2,ww-145,34,25,true,"left")
-            text(status,xx+56,yy+34,ww-145,28,19,false,"left")
+            if editorial then
+                text(names[i],xx+4,yy+1,ww-90,36,27,true,"left")
+                text(status,xx+4,yy+36,ww-90,27,21,false,"left")
+                line(xx,yy+hh-1,ww)
+            else
+                card(xx,yy,ww,hh,18,pale)
+                icon(icons[i],xx+16,yy+21,26)
+                text(names[i],xx+56,yy+2,ww-145,34,25,true,"left")
+                text(status,xx+56,yy+34,ww-145,28,19,false,"left")
+            end
             roundfill(xx+ww-75,yy+20,56,27,14,on and black or edge)
             roundfill(xx+ww-(on and 43 or 72),yy+23,21,21,11,white)
         end
@@ -3678,27 +3697,42 @@ function DigitalClock:_paintDisplay(bb,x,y)
         if automatic then text("Automático",490,518,330,38,21,false,"left") end
         text(level~=nil and (level.."%") or "—",855,518,136,38,26,true,"right")
         for i,b in ipairs({minus,plus}) do
-            if automatic then card(b.x,b.y,b.w,b.h,12,pale)
+            if editorial then
+                if not automatic then line(b.x,b.y+b.h-1,b.w) end
+            elseif automatic then card(b.x,b.y,b.w,b.h,12,pale)
             else frame(b.x,b.y,b.w,b.h,12) end
-            text(i==1 and "−" or "+",b.x,b.y,b.w,b.h,30,true)
+            text(i==1 and "−" or "+",b.x,b.y,b.w,b.h,30,not editorial or not automatic)
         end
-        roundfill(sl.x,sl.y+19,sl.w,8,4,panelGray(12))
-        if level and level>0 then roundfill(sl.x,sl.y+19,sl.w*level/100,8,4,automatic and panelGray(7) or black) end
+        if editorial then
+            rect(sl.x,sl.y+21,sl.w,3,edge)
+            if level and level>0 then rect(sl.x,sl.y+20,sl.w*level/100,5,automatic and panelGray(7) or black) end
+        else
+            roundfill(sl.x,sl.y+19,sl.w,8,4,panelGray(12))
+            if level and level>0 then roundfill(sl.x,sl.y+19,sl.w*level/100,8,4,automatic and panelGray(7) or black) end
+        end
         if level then dot(sl.x+sl.w*level/100,sl.y+23,10,true) end
         local secs=self.preview.timeout
         local label=secs==30 and "30 segundos" or secs==60 and "1 minuto" or (secs/60).." minutos"
         for _,v in ipairs({{SETTINGS_LAYOUT.timeout,"Retorno ao relógio",label},{SETTINGS_LAYOUT.interval,"Atualização do clima",self.preview.interval.." minutos"}}) do
-            local b=v[1];card(b.x,b.y,b.w,b.h,16,white)
-            text(v[2],b.x+16,b.y+2,b.w-32,32,23,true,"left")
-            text(v[3],b.x+16,b.y+31,b.w-32,29,21,false,"left")
+            local b=v[1]
+            if editorial then
+                line(b.x,b.y+b.h-1,b.w)
+                text(v[2],b.x+4,b.y+1,b.w-8,29,23,false,"left")
+                text(v[3],b.x+4,b.y+30,b.w-8,30,27,true,"left")
+            else
+                card(b.x,b.y,b.w,b.h,16,white)
+                text(v[2],b.x+16,b.y+2,b.w-32,32,23,true,"left")
+                text(v[3],b.x+16,b.y+31,b.w-32,29,21,false,"left")
+            end
         end
         line(34,703,957)
         local status=(self.preferences_unsaved or not self.persistence) and self:_preferencesStatus()
             or "Bateria: "..battery().." · Wi-Fi "..(self:_wifiConnected()==true and "conectado" or "offline")
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
-        frame(600,711,262,39,14);text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.0",870,710,121,36,19,false,"right")
+        if editorial then line(600,749,262) else frame(600,711,262,39,14) end
+        text("Buscar atualizações",606,711,250,39,21,true)
+        text("V1.10.1",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -3713,10 +3747,10 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(charge,920,12,71,43,24,false,"right")
         if self:_wifiConnected()~=true then rect(814,34,37,2) end
         if theme.id=="editorial" then
-            -- Editorial first iteration: real date, weather and alerts;
-            -- no fabricated agenda entry, external service or image.
+            -- Editorial cover: real time/date, forecast and alerts only.
+            -- The supplied reference uses a large unboxed left-aligned clock.
             local bounds=theme.clock
-            text(os.date("%H:%M"),bounds[1],bounds[2],bounds[3],bounds[4],284,true,"left")
+            text(os.date("%H:%M"),bounds[1],bounds[2],bounds[3],bounds[4],312,true,"left")
             local date=self:_getDateString()
             local main,holiday=date:match("^([^\n]*)\n(.*)$")
             text(main or date,44,350,936,55,40,false,"left")
@@ -3738,7 +3772,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
             local active=self:_activeAlerts()
             if #active>0 then
                 local a=active[1]
-                card(44,669,936,36,9,pale,edge)
+                line(44,669,936)
                 icon("alert",55,675,24)
                 text((self:_alertsStale() and "Aviso anterior · " or "INMET · ")..a[3].." · "..a[4].." · Toque",90,669,878,36,20,true)
                 self.alert_hit={44,669,936,36}
@@ -3779,7 +3813,129 @@ function DigitalClock:_paintDisplay(bb,x,y)
         end
         dots();return
     end
-    if self.page==2 then
+    -- Editorial interior pages use the exact existing interaction and dirty
+    -- rectangles. The alternate painter never sends commands or starts timers.
+    if editorial and self.page==2 then
+        header("Iluminação")
+        text("Dispositivos",36,150,447,40,28,true,"left")
+        text("Grupo",542,150,447,40,28,true,"left")
+        line(36,192,447);line(542,192,447)
+        rect(515,151,1,488,edge)
+        local d,p=MAGIC_LAYOUT.device,MAGIC_LAYOUT.power
+        for i,l in ipairs(self.lights) do
+            local yy=d.y+(i-1)*d.step
+            text(l.name,d.x+4,yy+12,340,53,42,true,"left")
+            local status=l.status or "A consultar"
+            if l.on==true then status="Ligada · "..(l.level and ("~"..l.level.."%") or "—")
+            elseif l.on==false then status="Desligada" end
+            text(status,d.x+4,yy+65,340,37,25,false,"left")
+            icon("power",p.x+22,yy+p.y+4,29)
+            text(l.on==true and "Desligar" or l.on==false and "Ligar" or "Alternar",p.x+1,yy+p.y+34,p.w-2,32,19,true)
+            line(p.x+2,yy+p.y+p.h-1,p.w-4)
+            line(d.x,yy+d.h-1,d.w)
+        end
+        for _,b in ipairs(MAGIC_LAYOUT.group) do
+            icon("power",b.x+8,b.y+12,29)
+            text(b.action=="on" and "Ligar" or "Desligar",b.x+8,b.y+44,b.w-16,57,37,true,"left")
+            text("todas",b.x+8,b.y+103,b.w-16,32,25,false,"left")
+            line(b.x,b.y+b.h-1,b.w)
+        end
+        rect(765,210,1,146,edge)
+        text("Cenas",542,393,447,40,29,true,"left");line(542,437,447)
+        local q=MAGIC_LAYOUT.scene
+        for i,b in ipairs(MAGIC_LAYOUT.scenes) do
+            local xx=q.x+(i-1)*q.step
+            local active=self.scene==b.index
+            if i>1 then rect(xx-4,q.y+10,1,q.h-12,edge) end
+            icon(b.icon,xx+(q.w-38)/2,q.y+13,38)
+            text(MAGIC_SCENE_NAMES[b.index],xx+2,q.y+60,q.w-4,41,22,true)
+            if active then
+                text("Ativa",xx+2,q.y+105,q.w-4,28,20,false)
+                rect(xx,q.y+q.h-3,q.w,3,black)
+            else line(xx,q.y+q.h-1,q.w) end
+        end
+        text(self.magic_status or "Controle de iluminação",500,659,491,36,19,false,"right")
+    elseif editorial and self.page==3 then
+        header("Clima do dia")
+        text(WEATHER_CITY,36,151,460,37,27,true,"left")
+        text((stale and "Anterior · " or "Agora · ")..labelFor(c[3]),36,190,460,40,27,false,"left")
+        text(unit(c[2],"°"),36,230,335,141,145,true,"left")
+        icon(iconFor(c[3],c[10]),371,260,96)
+        text("Sensação: "..unit(c[6],"°C"),36,375,460,45,27,false,"left")
+        rect(516,151,1,270,edge)
+        local details={{"Máxima",unit(c[5],"°")},{"Mínima",unit(c[4],"°")},
+            {"Umidade",unit(c[7],"%")},{"Vento",unit(c[8]," km/h")}}
+        for i,v in ipairs(details) do
+            local xx=548+((i-1)%2)*226;local yy=170+math.floor((i-1)/2)*126
+            text(v[1],xx,yy,210,35,25,false,"left")
+            text(v[2],xx,yy+36,210,73,48,true,"left")
+            line(xx,yy+116,210)
+        end
+        line(34,438,957)
+        text("Previsão por horário",34,446,957,44,33,true,"left")
+        local hours={};local now=os.date("%Y-%m-%dT%H:00")
+        for _,v in ipairs(f.hourly) do if v[2]>=now and v[2]:sub(1,10)==now:sub(1,10) then hours[#hours+1]=v end end
+        table.sort(hours,function(a,b)return a[2]<b[2] end)
+        if #hours==0 then text("Previsão por hora indisponível",34,501,957,158,28,true) end
+        for i=1,math.min(8,#hours) do
+            local v=hours[i];local xx=34+(i-1)*121
+            if i>1 then rect(xx-5,503,1,151,edge) end
+            text(v[2]:sub(12,13).."h",xx+4,507,102,39,25,true)
+            icon(iconFor(v[4],v[5]),xx+35,551,40)
+            text(unit(v[3],"°"),xx+4,600,102,49,39,true)
+        end
+        local rise,set=self:_solarTimes(os.date("*t"))
+        local function hm(n) return string.format("%02d:%02d",math.floor(n/60)%24,n%60) end
+        weatherNote(34,671,450)
+        text("Nascer ~"..hm(rise).." · Pôr ~"..hm(set),490,665,501,30,19,false,"right")
+    elseif editorial and self.page==4 then
+        header("Previsão semanal")
+        text(WEATHER_CITY.." · próximos 7 dias",34,145,957,42,25,false,"left")
+        local cols={{34,176,"Dia"},{220,326,"Condição"},{555,122,"Máx."},{686,122,"Mín."},{817,174,"Chuva"}}
+        for i,v in ipairs(cols) do text(v[3],v[1],190,v[2],38,23,true,i<=2 and "left" or "center") end
+        rect(34,229,957,2,black)
+        local upcoming={};local today=os.date("%Y-%m-%d")
+        for _,v in ipairs(f.daily) do if v[2]>=today then upcoming[#upcoming+1]=v end end
+        local months={"jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"}
+        for i=1,7 do
+            local v=upcoming[i] or {};local yy=231+(i-1)*60
+            local wd,dt=weekday(v[2]);local day,month=dt:match("^(%d+)/(%d+)$")
+            text(wd,34,yy+3,83,53,29,i==1,"left")
+            text(day and (day.." "..months[tonumber(month)]) or dt,118,yy+3,93,53,23,false,"left")
+            icon(iconFor(v[5]),220,yy+11,38)
+            text(labelFor(v[5]),266,yy+3,280,53,25,false,"left")
+            text(unit(v[4],"°"),555,yy+2,122,55,39,true)
+            text(unit(v[3],"°"),686,yy+2,122,55,34,false)
+            text(unit(v[6],"%"),817,yy+2,174,55,30,false)
+            line(34,yy+59,957)
+        end
+        weatherNote(34,665,957)
+    elseif editorial and self.page==5 then
+        header("Dispositivos")
+        text("Acer Nitro 5",34,184,680,93,69,true,"left")
+        text("Estado",34,283,210,43,27,false,"left")
+        local status=self.wol_status or (self.wol_device and "Pronto para ligar" or "Não cadastrado")
+        -- Retain the exact V1.10.0 regional status refresh rectangle.
+        text(status,255,283,465,43,33,true,"left")
+        text(self.wol_device and "Wake-on-LAN · Rede local" or "Cadastre o endereço MAC",34,335,680,42,24,false,"left")
+        rect(734,217,1,131,edge)
+        local p=WOL_LAYOUT.power
+        icon("power",p.x+(p.w-43)/2,p.y+12,43)
+        text("Ligar",p.x+8,p.y+62,p.w-16,62,41,true)
+        line(p.x,p.y+p.h-1,p.w)
+        line(34,410,957)
+        for _,v in ipairs({{WOL_LAYOUT.edit,"Cadastrar / editar"},{WOL_LAYOUT.verify,"Verificar estado"}}) do
+            local b=v[1]
+            text(v[2],b.x+8,b.y,b.w-52,b.h-3,34,true,"left")
+            line(b.x,b.y+b.h-1,b.w)
+            icon("ksd_chevron",b.x+b.w-36,b.y+30,28)
+        end
+        if self.wol_device and not self.wol_device.ip then
+            text("IP opcional para verificar se o notebook responde.",34,561,957,50,23,false,"left")
+        elseif self.wol_device then
+            text("A ausência de resposta não confirma desligamento.",34,561,957,50,23,false,"left")
+        end
+    elseif self.page==2 then
         header("Iluminação")
         text("Dispositivos",36,150,447,40,26,true,"left")
         text("Grupo",542,150,447,40,26,true,"left")
@@ -3908,9 +4064,20 @@ end
 function DigitalClock:_paintMagicControls(bb,x,y)
     local menu=self.magic_controls
     if not menu or self.magic_wizard~=menu or not self:_magicVisible() then return end
-    local _,_,text,_,_,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h,self.visual_painter_cache)
+    local rect,_,text,_,_,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h,self.visual_painter_cache)
     local white,black=Blitbuffer.COLOR_WHITE,Blitbuffer.COLOR_BLACK
     local pale,edge=panelGray(14),panelGray(11)
+    if self.preview and self.preview.theme=="editorial" then
+        rect(menu.x,menu.y,menu.w,menu.h,black)
+        rect(menu.x+2,menu.y+2,menu.w-4,menu.h-4,white)
+        text(menu.title,menu.x+menu.pad+8,menu.y+4,menu.w-2*menu.pad-16,menu.title_h-8,38,true,"left")
+        rect(menu.x+menu.pad,menu.y+menu.title_h-4,menu.w-2*menu.pad,1,edge)
+        for _,b in ipairs(menu.buttons) do
+            text(b.text,b.x+10,b.y+2,b.w-20,b.h-4,29,true)
+            rect(b.x,b.y+b.h-1,b.w,1,edge)
+        end
+        return
+    end
     roundfill(menu.x,menu.y,menu.w,menu.h,24,white)
     outline(menu.x,menu.y,menu.w,menu.h,24,2,black)
     text(menu.title,menu.x+menu.pad+8,menu.y+4,menu.w-2*menu.pad-16,menu.title_h-8,35,true,"left")
@@ -4213,7 +4380,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.0","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.1","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
