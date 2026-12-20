@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.1 (base V1.10.0; full Editorial theme with shared control geometry).
+-- Kindle Smart Display — V1.10.2 (base V1.10.1; expanded classic clock with tall glyphs).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -2966,7 +2966,7 @@ function DigitalClock:_resetReturnTimer()
 end
 
 -- Exact union of changed digit cards, using the approved 1024x758 grid.
-local CLOCK_CARD={x={34,263,541,770},y=150,w=220,h=382,r=42,font=300}
+local CLOCK_CARD={x={34,263,541,770},y=55,w=220,h=513,alert_h=476,r=24,font=380}
 function DigitalClock:_updateClockDigits(time_string)
     local previous=self.last_digit_time
     self.last_digit_time=time_string
@@ -2998,6 +2998,7 @@ function DigitalClock:_clearPainterCache()
     self.visual_painter_cache=nil
     if not cache then return end
     for _,entry in pairs(cache.texts) do entry.widget:free() end
+    for _,glyph in pairs(cache.digits or {}) do glyph:free() end
 end
 -- One maintenance refresh per 30 changed clock ticks at most; navigation,
 -- resume and mode transitions reset this counter. No extra timer is needed.
@@ -3065,7 +3066,8 @@ function DigitalClock:_clockStatusKeys(now)
 end
 function DigitalClock:_refreshClockStatus(now)
     local header,note=self:_clockStatusKeys(now)
-    if self.visual_header_key~=header then
+    -- Classic no longer has a battery/Wi-Fi header. Weather still refreshes.
+    if self:_themeSpec().id=="editorial" and self.visual_header_key~=header then
         local sx,sy=self.dimen.w/1024,self.dimen.h/758
         local x0=math.floor(800*sx)
         UIManager:setDirty(self,"ui",Geom:new{x=(self.dimen.x or 0)+x0,y=self.dimen.y or 0,w=self.dimen.w-x0,h=math.ceil(60*sy)})
@@ -3427,6 +3429,67 @@ local function panelPainter(bb,ox,oy,w,h,cache)
         end
         if not retain then widget:free() end
     end
+    -- Render a single digit with the existing local font, crop to its ink
+    -- bounds, then scale the two axes independently. At most ten BB8 glyphs
+    -- are retained for the current card size; never stretch on every repaint.
+    local function tallDigit(value,x,y,rw,rh,sz)
+        local dw,dh=math.max(1,math.floor(rw*sx)),math.max(1,math.floor(rh*sy))
+        if not cache.digits or cache.digit_w~=dw or cache.digit_h~=dh then
+            for _,glyph in pairs(cache.digits or {}) do glyph:free() end
+            cache.digits={};cache.digit_w,cache.digit_h=dw,dh
+            cache.digit_failed=false
+        end
+        local glyph=cache.digits[value]
+        if not glyph and not cache.digit_failed and Blitbuffer.new and Blitbuffer.TYPE_BB8 then
+            local widget,source,scaled
+            local ok=pcall(function()
+                local face,weight=ksdFace(math.max(24,math.floor(sz*math.min(sx,sy))),true)
+                widget=TextWidget:new{text=value,face=face,bold=weight,padding=0,fgcolor=black}
+                local m=widget:getSize()
+                assert(m.w>0 and m.h>0 and m.w<1024 and m.h<1024)
+                local padding=8
+                local sw,sh=m.w+2*padding,m.h+2*padding
+                source=Blitbuffer.new(sw,sh,Blitbuffer.TYPE_BB8)
+                source:fill(white);widget:paintTo(source,padding,padding)
+                local function rowHasInk(yy)
+                    for xx=0,sw-1 do if source:getPixel(xx,yy).a<250 then return true end end
+                    return false
+                end
+                local top,bottom=0,sh-1
+                while top<=bottom and not rowHasInk(top) do top=top+1 end
+                while bottom>=top and not rowHasInk(bottom) do bottom=bottom-1 end
+                assert(top<=bottom)
+                local function colHasInk(xx)
+                    for yy=top,bottom do if source:getPixel(xx,yy).a<250 then return true end end
+                    return false
+                end
+                local left,right=0,sw-1
+                while left<=right and not colHasInk(left) do left=left+1 end
+                while right>=left and not colHasInk(right) do right=right-1 end
+                assert(left<=right)
+                local iw,ih=right-left+1,bottom-top+1
+                -- Preserve the relative widths of digits (e.g. a narrower 1).
+                local target_w=math.max(1,math.min(dw,math.floor(dw*iw/math.max(iw,m.w)+0.5)))
+                scaled=source:viewport(left,top,iw,ih):scale(target_w,dh)
+            end)
+            if widget then widget:free() end
+            if source then source:free() end
+            if ok and scaled then
+                glyph=scaled;cache.digits[value]=glyph
+            else
+                if scaled then scaled:free() end
+                cache.digit_failed=true
+            end
+        end
+        if glyph then
+            local gw,gh=glyph:getWidth(),glyph:getHeight()
+            bb:blitFrom(glyph,ox+math.floor(x*sx+(dw-gw)/2),oy+math.floor(y*sy),
+                0,0,gw,gh)
+        else
+            -- Compatibility path if a font/buffer backend cannot scale.
+            text(value,x,y,rw,rh,sz,true)
+        end
+    end
     local function icon(name,x,y,size,invert)
         local rows=ICONS[name] or ICONS.unknown
         for i=1,#rows,3 do rect(x+rows[i]*size/32,y+rows[i+1]*size/32,rows[i+2]*size/32,size/32,invert and white or black) end
@@ -3467,7 +3530,7 @@ local function panelPainter(bb,ox,oy,w,h,cache)
         for j=0,r-1 do row(j,rows[j+1]) end
         for j=rh-r,rh-1 do row(j,rows[rh-j]) end
     end
-    return rect,frame,text,icon,dot,roundfill,outline
+    return rect,frame,text,icon,dot,roundfill,outline,tallDigit
 end
 local function unit(v,u) return tonumber(v) and (v..(u or "")) or "—" end
 local function iconFor(code,day)
@@ -3551,7 +3614,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         end
         cache.layout,cache.slot_mode=layout,slot_mode
     end
-    local rect,frame,text,icon,dot,roundfill,outline=panelPainter(bb,x,y,self.dimen.w,self.dimen.h,cache)
+    local rect,frame,text,icon,dot,roundfill,outline,tallDigit=panelPainter(bb,x,y,self.dimen.w,self.dimen.h,cache)
     local white,black=Blitbuffer.COLOR_WHITE,Blitbuffer.COLOR_BLACK
     local pale,edge=panelGray(14),panelGray(11)
     local theme=self:_themeSpec()
@@ -3732,21 +3795,17 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.1",870,710,121,36,19,false,"right")
+        text("V1.10.2",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
-        if theme.motif then
-            text("Kindle",34,9,99,49,31,true,"left")
-            text("Smart Display",134,9,500,49,31,false,"left")
-        end
-        icon("wifi",817,20,30);rect(860,15,1,36,edge)
-        local charge=battery();local percent=tonumber(charge:match("^(%d+)%%$"))
-        frame(874,24,35,20,3);rect(910,30,3,8)
-        if percent then rect(878,28,27*math.max(0,math.min(100,percent))/100,12) end
-        text(charge,920,12,71,43,24,false,"right")
-        if self:_wifiConnected()~=true then rect(814,34,37,2) end
         if theme.id=="editorial" then
+            icon("wifi",817,20,30);rect(860,15,1,36,edge)
+            local charge=battery();local percent=tonumber(charge:match("^(%d+)%%$"))
+            frame(874,24,35,20,3);rect(910,30,3,8)
+            if percent then rect(878,28,27*math.max(0,math.min(100,percent))/100,12) end
+            text(charge,920,12,71,43,24,false,"right")
+            if self:_wifiConnected()~=true then rect(814,34,37,2) end
             -- Editorial cover: real time/date, forecast and alerts only.
             -- The supplied reference uses a large unboxed left-aligned clock.
             local bounds=theme.clock
@@ -3779,14 +3838,21 @@ function DigitalClock:_paintDisplay(bb,x,y)
             end
             dots();return
         end
-        -- Same compact motif as the other pages; no background arcs.
-        motif()
+        -- A small rounded monochrome detail, outside the digit area.
+        -- Quantize to the panel's native 16 shades, no alpha or overlays.
+        for i=0,87 do
+            local dx=math.min(i+0.5,88-i-0.5)
+            local inset=dx<11 and math.floor(11-math.sqrt(121-(11-dx)^2)+0.5) or 0
+            rect(902+i,15+inset,1,22-2*inset,panelGray(14-math.floor(i*5/87+0.5)))
+        end
+        local active=self:_activeAlerts()
+        local height=#active>0 and CLOCK_CARD.alert_h or CLOCK_CARD.h
         local hm=os.date("%H%M")
         for i,xx in ipairs(CLOCK_CARD.x) do
-            outline(xx,CLOCK_CARD.y,CLOCK_CARD.w,CLOCK_CARD.h,CLOCK_CARD.r,3,black)
-            text(hm:sub(i,i),xx+5,CLOCK_CARD.y+3,CLOCK_CARD.w-10,CLOCK_CARD.h-6,CLOCK_CARD.font,true)
+            outline(xx,CLOCK_CARD.y,CLOCK_CARD.w,height,CLOCK_CARD.r,2,black)
+            tallDigit(hm:sub(i,i),xx+17,CLOCK_CARD.y+31,CLOCK_CARD.w-34,height-62,CLOCK_CARD.font)
         end
-        local mid=CLOCK_CARD.y+CLOCK_CARD.h/2
+        local mid=CLOCK_CARD.y+height/2
         dot(512,mid-42,15,true);dot(512,mid+42,15,true)
         line(48,581,928)
         icon(iconFor(c[3],c[10]),80,606,82)
@@ -3803,7 +3869,6 @@ function DigitalClock:_paintDisplay(bb,x,y)
         if holiday then text(holiday,540,684,445,24,18,false,"left") end
         weatherNote(48,684,470)
         self.alert_hit=nil
-        local active=self:_activeAlerts()
         if #active>0 then
             local a=active[1];local old=self:_alertsStale()
             card(52,540,920,36,12,pale,edge)
@@ -4380,7 +4445,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.1","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.2","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
