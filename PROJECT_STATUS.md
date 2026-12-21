@@ -84,6 +84,8 @@ Em 21/12/2026, proprietário autorizou refinamento da próxima janela e solicito
 
 **Terceira prévia V1.10.11 (21/12/2026):** proprietário rejeitou a tipografia pequena da segunda prévia e solicitou rótulo “Opção” do mesmo tamanho que “Ligar”. Ambos os rótulos agora usam tamanho 34, negrito e a mesma posição vertical; ícones 53×53 na mesma altura. Ampliar apenas o botão Opção para x=590,y=284,w=140,h=198; Ligar e submenu inalterados. Texto do notebook e região de repintura do estado limitados a x=255..575. SHA-256 local `aea3164831f4a0fe52c2f4d0e03ebdcd7c2c1eca28ebbcfd78da425b66801df1`, substitui a segunda prévia ainda não publicada. Prévia do painter Lua com fonte substituta URW Gothic. Sintaxe, testes de geometria e igualdade tipográfica em quatro resoluções, toque, transporte Wake-on-LAN, atualização temporizada, clima e grupo passaram. Aguarda aprovação visual e OTA; manifesto e instalação continuam V1.10.10/44.
 
+**Quarta prévia V1.10.11 (21/12/2026):** proprietário solicitou retirar o rótulo Opção, estreitar o botão e melhorar a engrenagem. Botão x=640,y=284,w=90,h=198, somente engrenagem monocromática original de 8 dentes, simétrica, contorno e círculo central, resolução nativa 64×64 centralizada. Ligar, submenu e demais telas preservados. Texto do notebook e região de repintura do estado x=255..625. SHA-256 local `d8e69da633272f129a6451ea7d16e1a967254b9abc4a11f9219daa666137e715`, substitui o candidato anterior ainda não publicado. Prévia renderizada a partir do painter Lua com fonte substituta URW Gothic. Sintaxe, geometria, simetria do ícone, ausência de rótulo, toque em quatro resoluções, paridade das demais telas, Wake-on-LAN, atualização temporizada, clima e grupo passaram. Aguarda aprovação visual e autorização OTA, manifesto e instalação permanecem V1.10.10/44.
+
 ## Ordem das próximas etapas
 
 1. Concluído: proprietário aprovou a assinatura remota da V1.10.5 no GitHub.
@@ -113,4 +115,4 @@ Em 21/12/2026, proprietário autorizou refinamento da próxima janela e solicito
 - Próxima tela: Clima do dia. Proprietário solicitou botão de atualização manual com atualização automática mantida. Terceira prévia aprovada e publicada V1.10.9; proprietário informou conclusão e autorizou continuidade.
 - Clima semanal: layout aprovado, localização da capital preservada; V1.10.10 assinada e publicada via OTA, confirmação física recebida do proprietário.
 
-- Dispositivos: proprietário solicitou cadastro/edição e verificação de estado em submenu; terceira prévia mantém Opção à esquerda de Ligar com tipografia de tamanho idêntico. Aguardando aprovação visual.
+- Dispositivos: proprietário solicitou cadastro/edição e verificação de estado em submenu; quarta prévia mantém apenas uma engrenagem centralizada no botão estreito à esquerda de Ligar. Aguardando aprovação visual.
