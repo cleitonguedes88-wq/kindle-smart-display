@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.8 (base V1.10.7; improve Classic lighting E-Ink contrast).
+-- Kindle Smart Display — V1.10.9 (base V1.10.8; Classic daily weather layout and manual refresh).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -55,6 +55,7 @@ local function weatherDescription(code)
 end
 
 local ICONS = {
+    ksd_refresh = {25,2,3,25,3,3,13,4,6,25,4,3,10,5,12,25,5,3,9,6,14,25,6,3,8,7,5,19,7,5,25,7,3,7,8,4,21,8,2,25,8,3,6,9,4,25,9,3,5,10,4,25,10,3,5,11,3,16,11,12,5,12,3,16,12,12,4,13,3,16,13,11,4,14,3,4,15,3,4,16,3,4,17,3,4,18,3,5,19,3,24,19,2,5,20,3,24,20,3,5,21,4,23,21,4,6,22,4,22,22,4,7,23,4,21,23,4,8,24,5,19,24,5,9,25,14,10,26,12,13,27,6},
     ksd_bulb = {13,1,6,11,2,10,10,3,3,19,3,3,9,4,2,21,4,2,8,5,2,22,5,2,7,6,2,23,6,2,7,7,2,23,7,2,6,8,2,24,8,2,6,9,2,24,9,2,6,10,2,24,10,2,6,11,2,24,11,2,6,12,2,24,12,2,6,13,2,24,13,2,7,14,2,23,14,2,7,15,2,23,15,2,8,16,2,22,16,2,8,17,3,21,17,3,9,18,4,19,18,4,9,19,2,21,19,2,10,20,2,20,20,2,10,21,2,20,21,2,11,22,10,11,23,10,11,25,10,11,26,10,13,28,6,13,29,6},
     ksd_group = {14,1,4,13,2,6,12,3,2,18,3,2,11,4,2,19,4,2,11,5,2,19,5,2,11,6,2,19,6,2,11,7,2,19,7,2,12,8,2,18,8,2,13,9,6,13,10,6,12,11,2,18,11,2,11,12,2,19,12,2,11,13,2,19,13,2,10,14,2,20,14,2,9,15,2,21,15,2,9,16,2,21,16,2,8,17,2,22,17,2,4,18,5,23,18,5,3,19,6,23,19,6,2,20,2,8,20,2,22,20,2,28,20,2,1,21,2,9,21,2,21,21,2,29,21,2,1,22,2,9,22,14,29,22,2,1,23,2,9,23,14,29,23,2,1,24,2,9,24,2,21,24,2,29,24,2,2,25,2,8,25,2,22,25,2,28,25,2,3,26,6,23,26,6,4,27,4,24,27,4},
     ksd_grid = {3,3,10,19,3,10,3,4,10,19,4,10,3,5,2,11,5,2,19,5,2,27,5,2,3,6,2,11,6,2,19,6,2,27,6,2,3,7,2,11,7,2,19,7,2,27,7,2,3,8,2,11,8,2,19,8,2,27,8,2,3,9,2,11,9,2,19,9,2,27,9,2,3,10,2,11,10,2,19,10,2,27,10,2,3,11,10,19,11,10,3,12,10,19,12,10,3,19,10,19,19,10,3,20,10,19,20,10,3,21,2,11,21,2,19,21,2,27,21,2,3,22,2,11,22,2,19,22,2,27,22,2,3,23,2,11,23,2,19,23,2,27,23,2,3,24,2,11,24,2,19,24,2,27,24,2,3,25,2,11,25,2,19,25,2,27,25,2,3,26,2,11,26,2,19,26,2,27,26,2,3,27,10,19,27,10,3,28,10,19,28,10},
@@ -3932,14 +3933,38 @@ function DigitalClock:_showAlertDetails()
     else UIManager:show(InfoMessage:new{text=table.concat(lines,"\n")}) end
 end
 
+-- The manual action uses exactly the existing read-only weather worker.
+-- Replace only the scheduled automatic start; completion schedules the next
+-- automatic refresh using the saved interval. Offline taps keep that timer.
+function DigitalClock:_refreshWeatherNow()
+    if not self.panel_open or self.return_suspended or self.settings_open
+        or self.page~=3 or self:_themeSpec().id~="classic" then return false end
+    if self.weather_pid then return false end
+    if not self.preview.wifi or self:_wifiState()==false or self:_wifiConnected()==false then
+        self.weather_refresh_error="Sem conexão Wi-Fi"
+        self:_markWeatherOffline()
+        return false
+    end
+    if not self.autoRefreshWeather then
+        self.weather_refresh_error="Consulta indisponível"
+        self:_dirtyDailyWeatherControl()
+        return false
+    end
+    UIManager:unschedule(self.autoRefreshWeather)
+    self.autoRefreshWeather()
+    return true
+end
+
 function DigitalClock:_setupWeather()
     local session=self.refresh_session
     local function active() return self.refresh_session==session and self.panel_open and not self.return_suspended end
     self.weather_last = nil
     self.weather_last_code = nil
+    self.weather_refresh_error=nil
     self:_restoreWeatherCache()
     self.wifi_waits = 0
     self.weather_failed = function()
+        self.weather_refresh_error="Falha na consulta"
         self:_markWeatherOffline()
         self:_queueWeather(self.preview.eco and self:_weatherInterval() or WEATHER_RETRY)
     end
@@ -3955,6 +3980,7 @@ function DigitalClock:_setupWeather()
                 if code and label and not self:_parseForecast(text) then code,label=nil,nil end
             end
             if code and label then
+                self.weather_refresh_error=nil
                 self.weather_last = label
                 self.weather_last_code = tonumber(code)
                 self:_setWeatherText(label, self.weather_last_code)
@@ -3990,7 +4016,9 @@ function DigitalClock:_setupWeather()
             return
         end
         self.weather_pid, self.weather_fd = pid, fd
+        self.weather_refresh_error=nil
         self.weather_polls = 0
+        self:_dirtyDailyWeatherControl()
         UIManager:scheduleIn(1, self.pollWeather)
     end
     self:_queueWeather(self:_weatherDelay())
@@ -4111,7 +4139,7 @@ function DigitalClock:_refreshTimedPage(now)
     else
         self.visual_forecast_tick_key=nil
     end
-    self:_dirtyTimedRegion(0,0,1024,66)
+    self:_dirtyTimedRegion(0,0,1024,self.page==3 and self.preview.theme=="classic" and 81 or 66)
 end
 
 function DigitalClock:_clockStatusKeys(now)
@@ -4666,6 +4694,20 @@ MAGIC_LAYOUT.classic={
 -- The third device and scene row share both vertical edges by construction.
 MAGIC_LAYOUT.classic.scene.y=MAGIC_LAYOUT.classic.device.y+2*MAGIC_LAYOUT.classic.device.step
 MAGIC_LAYOUT.classic.scene.h=MAGIC_LAYOUT.classic.device.h
+local DAILY_WEATHER_LAYOUT={
+    refresh={x=815,y=682,w=55,h=56},
+    footer={x=870,y=690,w=127,h=40},
+    nav=MAGIC_LAYOUT.classic.nav,
+    current={x=27,y=248,w=970,h=205},
+    hour={x=27,y=526,w=970,h=122}
+}
+function DigitalClock:_dirtyDailyWeatherControl()
+    if not self.panel_open or self.return_suspended or self.settings_open
+        or self.page~=3 or self:_themeSpec().id~="classic" then return end
+    local b,f=DAILY_WEATHER_LAYOUT.refresh,DAILY_WEATHER_LAYOUT.footer
+    self:_dirtyTimedRegion(b.x-2,b.y-2,b.w+4,b.h+4)
+    self:_dirtyTimedRegion(f.x,f.y,f.w,f.h)
+end
 function DigitalClock:_redrawMagicReadings(changed,status_mode,scene_changed)
     if not self:_magicVisible() then return end
     local sx,sy=self.dimen.w/1024,self.dimen.h/758
@@ -4890,7 +4932,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.8",870,710,121,36,19,false,"right")
+        text("V1.10.9",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -5168,37 +5210,83 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(self.magic_status or "Controle de iluminação",f.x,f.y,f.w,f.h,20,false,"right",false,0)
         return
     elseif self.page==3 then
-        header("Clima do dia")
-        text(WEATHER_CITY,36,147,460,37,27,true,"left")
-        text((stale and "Anterior · " or "Agora · ")..labelFor(c[3]),36,183,460,38,24,false,"left")
-        icon(iconFor(c[3],c[10]),54,255,115)
-        text(unit(c[2],"°"),187,222,310,145,121,true,"left")
-        text("Sensação: "..unit(c[6],"°C"),201,370,300,40,25,false,"left")
-        rect(516,180,1,240,edge)
-        local details={{"thermo","Máxima",unit(c[5],"°")},{"thermo","Mínima",unit(c[4],"°")},{"drop","Umidade",unit(c[7],"%")},{"wind","Vento",unit(c[8]," km/h")}}
-        for i,v in ipairs(details) do
-            local xx=550+((i-1)%2)*226;local yy=195+math.floor((i-1)/2)*119
-            icon(v[1],xx,yy+12,33)
-            text(v[2],xx+46,yy,178,35,22,false,"left")
-            text(v[3],xx+46,yy+35,178,43,31,true,"left")
+        -- Classic daily weather follows the owner-approved lighting palette.
+        local m=DAILY_WEATHER_LAYOUT
+        local soft,medium,rule=panelGray(6),panelGray(4),panelGray(9)
+        local function weatherCard(xx,yy,ww,hh,r,border)
+            roundfill(xx,yy,ww,hh,r,border or soft)
+            roundfill(xx+2,yy+2,ww-4,hh-4,r-2,white)
         end
-        line(34,438,957)
-        text("Previsão por horário",34,446,957,44,29,true,"left")
+        local date=self:_getDateString():match("^[^\n]+")
+        text(date,27,22,800,49,26,true,"left",false,0)
+        text(os.date("%H:%M"),880,22,117,49,26,true,"right",false,0)
+        rect(27,80,970,2,rule)
+        text("Clima do dia",27,99,800,58,42,true,"left",false,0)
+        if theme.motif then
+            for i=0,5 do
+                roundfill(886+i*15,118,36,26,13,panelGray(15-math.floor(i/2)))
+            end
+        end
+        text(WEATHER_CITY,27,180,436,42,25,false,"left",false,0)
+        rect(27,231,970,2,rule)
+        -- One spacious overview: current temperature and the daily extremes.
+        -- Secondary meteorological measurements remain in the cache/Editorial.
+        local a=m.current
+        weatherCard(a.x,a.y,a.w,a.h,18)
+        icon(iconFor(c[3],c[10]),a.x+45,a.y+31,107,false,0)
+        text(unit(c[2],"°"),a.x+183,a.y+10,335,136,128,true,"left",false,0)
+        text((stale and self.forecast_stamp and "Anterior · " or "")..labelFor(c[3]),a.x+20,a.y+149,510,44,28,false,nil,false,0)
+        rect(a.x+549,a.y+36,2,a.h-72,rule)
+        for i,v in ipairs({{"Máxima",unit(c[5],"°")},{"Mínima",unit(c[4],"°")}}) do
+            local xx=a.x+569+(i-1)*196
+            text(v[1],xx,a.y+50,185,35,24,false,nil,false,0)
+            text(v[2],xx,a.y+88,185,71,58,true,nil,false,0)
+        end
+
+        text("Previsão por horário",27,470,970,38,25,true,"left",false,0)
+        rect(27,515,970,2,rule)
         local hours={};local now=os.date("%Y-%m-%dT%H:00")
         for _,v in ipairs(f.hourly) do if v[2]>=now and v[2]:sub(1,10)==now:sub(1,10) then hours[#hours+1]=v end end
-        table.sort(hours,function(a,b)return a[2]<b[2] end)
-        if #hours==0 then text("Previsão por hora indisponível",34,501,957,158,28,true) end
-        for i=1,math.min(8,#hours) do
-            local v=hours[i];local xx=34+(i-1)*121
-            card(xx,501,110,158,21,i==1 and pale or white)
-            text(v[2]:sub(12,13).."h",xx+4,507,102,39,25,true)
-            icon(iconFor(v[4],v[5]),xx+35,552,40)
-            text(unit(v[3],"°"),xx+4,603,102,46,32,true)
+        table.sort(hours,function(l,r)return l[2]<r[2] end)
+        local h=m.hour
+        weatherCard(h.x,h.y,h.w,h.h,18)
+        if #hours==0 then
+            text("Previsão por hora indisponível",h.x+12,h.y,h.w-24,h.h,24,true,nil,false,0)
         end
-        local rise,set=self:_solarTimes(os.date("*t"))
-        local function hm(n) return string.format("%02d:%02d",math.floor(n/60)%24,n%60) end
-        weatherNote(34,671,450)
-        text("Nascer ~"..hm(rise).." · Pôr ~"..hm(set),490,665,501,30,19,false,"right")
+        local count=math.min(8,#hours)
+        for i=1,count do
+            local v=hours[i]
+            -- Distribute the remaining hours across the same full-width card,
+            -- eliminating redundant per-hour frames and retaining every slot.
+            local cell=h.w/count
+            local xx=h.x+(i-1)*cell
+            text(v[2]:sub(12,13).."h",xx+4,h.y+7,cell-8,30,22,false,nil,false,0)
+            icon(iconFor(v[4],v[5]),xx+(cell-33)/2,h.y+42,33,false,0)
+            text(unit(v[3],"°"),xx+4,h.y+79,cell-8,35,29,true,nil,false,0)
+        end
+
+        rect(27,676,970,2,rule)
+        local last=self.forecast_stamp and ((stale and "Dados de " or "Atualizado ")..os.date("%d/%m %H:%M",self.forecast_stamp)) or "Aguardando previsão"
+        text(last,27,690,387,40,20,false,"left",false,0)
+        local nav=m.nav
+        for i=1,5 do
+            local cx=nav.x+nav.step*(i-0.5)
+            roundfill(cx-nav.r,nav.cy-nav.r,2*nav.r,2*nav.r,nav.r,self.page==i and black or medium)
+            if self.page~=i then roundfill(cx-nav.r+1,nav.cy-nav.r+1,2*nav.r-2,2*nav.r-2,nav.r-1,white) end
+        end
+        -- Unframed refresh arrow at the owner's marked footer position.
+        -- The invisible touch target is larger than the icon itself.
+        local btn=m.refresh
+        icon("ksd_refresh",btn.x+(btn.w-28)/2,btn.y+(btn.h-28)/2,28,false,self.weather_pid and 6 or 0)
+        local status
+        if not self.preview.wifi or self:_wifiConnected()==false or self.weather_refresh_error=="Sem conexão Wi-Fi" then status="Sem Wi-Fi"
+        elseif self.weather_pid then status="Atualizando..."
+        elseif self.weather_refresh_error=="Falha na consulta" then status="Falha no clima"
+        elseif self.weather_refresh_error then status="Indisponível"
+        else status="Auto · "..math.floor(self:_weatherInterval()/60).." min" end
+        local ff=m.footer
+        text(status,ff.x,ff.y,ff.w,ff.h,20,false,"right",false,0)
+        return
     elseif self.page==5 then
         header("Dispositivos")
         card(34,181,957,229,26,pale)
@@ -5570,7 +5658,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.8","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.9","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -5850,11 +5938,16 @@ function DigitalClock:onPanelTap(_,ges)
         end
     elseif self.page==1 and self.alert_hit and #self:_activeAlerts()>0 and inside(self.alert_hit[1],self.alert_hit[2],self.alert_hit[3],self.alert_hit[4]) then
         self:_showAlertDetails()
-    elseif self.page==2 and self:_themeSpec().id~="editorial" and
+    elseif self.page==3 and self:_themeSpec().id=="classic" and
+           inside(DAILY_WEATHER_LAYOUT.refresh.x,DAILY_WEATHER_LAYOUT.refresh.y,DAILY_WEATHER_LAYOUT.refresh.w,DAILY_WEATHER_LAYOUT.refresh.h) then
+        self:_resetReturnTimer()
+        self:_refreshWeatherNow()
+        return true
+    elseif (self.page==2 or self.page==3) and self:_themeSpec().id~="editorial" and
            inside(MAGIC_LAYOUT.classic.nav.x,MAGIC_LAYOUT.classic.nav.y,MAGIC_LAYOUT.classic.nav.w,758-MAGIC_LAYOUT.classic.nav.y) then
         local n=MAGIC_LAYOUT.classic.nav
         self.page=math.floor((x-n.x)/n.step)+1
-    elseif (self.page~=2 or self:_themeSpec().id=="editorial") and y>=710 and x>=412 and x<612 then self.page=math.floor((x-412)/40)+1
+    elseif ((self.page~=2 and self.page~=3) or self:_themeSpec().id=="editorial") and y>=710 and x>=412 and x<612 then self.page=math.floor((x-412)/40)+1
     elseif self.page==5 then
         local function hit(b) return inside(b.x,b.y,b.w,b.h) end
         self:_resetReturnTimer()
