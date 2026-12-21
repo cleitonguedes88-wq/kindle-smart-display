@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.5 (base V1.10.4; independent group power control).
+-- Kindle Smart Display — V1.10.6 (base V1.10.5; align Classic lighting scene cards).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -4637,6 +4637,13 @@ local MAGIC_LAYOUT={
     scenes={{index=1,icon="ksd_bed"},{index=3,icon="sun"},{index=2,icon="book"},{index=4,icon="moon"}},
     scene={x=542,y=454,w=105,step=113,h=149},
 }
+-- Same horizontal grid as Editorial, but Classic scene cards share both
+-- vertical edges with the third device card (Parede). One geometry for
+-- painting, taps and regional refresh; leave Editorial untouched.
+do
+    local d,q=MAGIC_LAYOUT.device,MAGIC_LAYOUT.scene
+    MAGIC_LAYOUT.classic_scene={x=q.x,y=d.y+2*d.step,w=q.w,step=q.step,h=d.h}
+end
 function DigitalClock:_redrawMagicReadings(changed,status_mode,scene_changed)
     if not self:_magicVisible() then return end
     local sx,sy=self.dimen.w/1024,self.dimen.h/758
@@ -4650,7 +4657,10 @@ function DigitalClock:_redrawMagicReadings(changed,status_mode,scene_changed)
         local first,last=changed[1],changed[#changed]
         dirty(status_mode=="flashui" and "flashui" or "ui",d.x,d.y+(first-1)*d.step,d.w,(last-first)*d.step+d.h)
     end
-    if scene_changed then dirty("ui",540,450,452,157) end
+    if scene_changed then
+        local q=self:_themeSpec().id=="editorial" and MAGIC_LAYOUT.scene or MAGIC_LAYOUT.classic_scene
+        dirty("ui",q.x-2,q.y-4,3*q.step+q.w+8,q.h+8)
+    end
     if status_mode then dirty(status_mode,496,655,499,44) end
 end
 function DigitalClock:_paintDisplay(bb,x,y)
@@ -4854,7 +4864,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.5",870,710,121,36,19,false,"right")
+        text("V1.10.6",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -5092,13 +5102,13 @@ function DigitalClock:_paintDisplay(bb,x,y)
             text(b.label,b.x+6,b.y+85,b.w-12,50,27,true)
         end
         text("Cenas",542,393,447,40,27,true,"left");line(542,437,447)
-        local q=MAGIC_LAYOUT.scene
+        local q=MAGIC_LAYOUT.classic_scene
         for i,b in ipairs(MAGIC_LAYOUT.scenes) do
             local xx=q.x+(i-1)*q.step;local on=self.scene==b.index
             card(xx,q.y,q.w,q.h,19,on and panelGray(12) or pale,on and black or edge)
             if on then outline(xx,q.y,q.w,q.h,19,2,black) end
-            icon(b.icon,xx+(q.w-44)/2,q.y+32,44)
-            text(MAGIC_SCENE_NAMES[b.index],xx+3,q.y+95,q.w-6,38,20,false)
+            icon(b.icon,xx+(q.w-44)/2,q.y+15,44)
+            text(MAGIC_SCENE_NAMES[b.index],xx+3,q.y+67,q.w-6,38,20,false)
         end
         text(self.magic_status or "Controle de iluminação",500,659,491,36,19,false,"right")
     elseif self.page==3 then
@@ -5504,7 +5514,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.5","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.6","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -5808,7 +5818,7 @@ function DigitalClock:onPanelTap(_,ges)
             end
             if inside(d.x,yy,d.w,d.h) then self:_showMagicControls(i);return true end
         end
-        local q=MAGIC_LAYOUT.scene
+        local q=self:_themeSpec().id=="editorial" and MAGIC_LAYOUT.scene or MAGIC_LAYOUT.classic_scene
         for i,b in ipairs(MAGIC_LAYOUT.scenes) do
             if inside(q.x+(i-1)*q.step,q.y,q.w,q.h) then
                 self:_showMagicSceneDialog(b.index);self:_refreshMagicAfterInteraction();return true
