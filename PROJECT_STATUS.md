@@ -76,6 +76,10 @@ Prévia local de V1.10.10 preparada em 21/12/2026 a partir da V1.10.9 assinada, 
 
 - V1.10.10: candidato `8e3a6647175afbd7023e416ca47a4c996cf1e5a7`, SHA-256 `021ba62ed27d8e5c504d9c62c1431c030e77b31b5f954535b955d843521b33c8`, [solicitação #74](https://github.com/cleitonguedes88-wq/kindle-smart-display/issues/74), [assinatura protegida](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50919381700), [PR #75](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/75), [6/6 checks](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50920081001), commit main `f8ef1823718648aa84908fcc9b36929e4be0ae58`. Sequência OTA 44, 302565 bytes, base V1.10.9. Blobs de manifesto, assinatura e payload em main conferidos com branch assinada.
 
+## Dispositivos — prioridade atual
+
+Em 21/12/2026, proprietário autorizou refinamento da próxima janela e solicitou especificamente que Cadastrar/editar e Verificar estado fiquem em um submenu. Prévia local V1.10.11 preparada a partir da base assinada V1.10.10, ainda não publicada e aguardando aprovação visual. Tema Clássico: cabeçalho, motivo discreto, margens e rodapé seguem clima semanal; cartão único do notebook sem preenchimento com nome, pictograma, estado e comando Ligar. Botão Opções abre subjanela local com Cadastrar / editar, Verificar estado e Voltar; as ações usam os handlers já existentes, sem mudança no transporte Wake-on-LAN, persistência, verificação de identidade ou monitoramento automático. Aviso sobre ausência de resposta e IP opcional permanece no submenu. Geometria 1024×758: cartão x=27,y=248,w=970,h=270; botão Ligar x=746,y=284,w=218,h=198; Opções/Voltar x=800,y=175,w=197,h=52; ações x=27,y=248/381,w=970,h=117. Navegação/retorno/suspensão limpam estado do submenu. Repintura regional do status acompanha a nova posição; o tema Editorial permanece igual, assim como as demais telas aprovadas (exceto número da versão). SHA-256 local `49f5d4921e0a0955a97940cbb9d2e1a412c03615336890eb5af1019f6fed07f0`. Prévia do painter Lua, fonte substituta URW Gothic e estado ilustrativo. Testes locais passaram: sintaxe, geometria e paridade visual em quatro resoluções; toques e navegação de ambas as apresentações; submenu, cadastro e verificação; regressões de pacote UDP, validação MAC/IP, rede, rate limit, cancelamento e monitoramento sem acionamento automático; atualização temporizada, clima manual/automático e controle coletivo. Teste físico e CI após eventual autorização OTA, ainda pendentes.
+
 ## Ordem das próximas etapas
 
 1. Concluído: proprietário aprovou a assinatura remota da V1.10.5 no GitHub.
@@ -85,7 +89,7 @@ Prévia local de V1.10.10 preparada em 21/12/2026 a partir da V1.10.9 assinada, 
 5. Concluído: V1.10.8 publicada pelo OTA para corrigir o contraste; proprietário aprovou a janela Iluminação em 21/12/2026.
 6. Concluído para continuidade: Clima do dia (Clássico), V1.10.9 publicada, assinatura verificada e proprietário autorizou seguir; sem evidência independente dos testes físicos individuais.
 7. Concluído: Clima semanal (Clássico), V1.10.10 publicada via OTA e aprovada pelo proprietário no Kindle.
-8. Próxima janela na ordem de navegação do Clássico: Dispositivos (controle do notebook já existente); preparar prévia visual e manter comportamento atual. Em seguida, Configurações e Temas. Aguardar autorização para cada alteração.
+8. Em andamento: Dispositivos (Clássico), prévia V1.10.11 com submenu solicitada pelo proprietário; aguardar aprovação visual antes da publicação OTA. Em seguida, Configurações e Temas. Aguardar autorização para cada alteração.
 9. Somente depois do refinamento das telas existentes avançar nas novas funcionalidades, mediante decisão do proprietário.
 
 ## Registro de decisões (21/12/2026)
@@ -104,3 +108,5 @@ Prévia local de V1.10.10 preparada em 21/12/2026 a partir da V1.10.9 assinada, 
 
 - Próxima tela: Clima do dia. Proprietário solicitou botão de atualização manual com atualização automática mantida. Terceira prévia aprovada e publicada V1.10.9; proprietário informou conclusão e autorizou continuidade.
 - Clima semanal: layout aprovado, localização da capital preservada; V1.10.10 assinada e publicada via OTA, confirmação física recebida do proprietário.
+
+- Dispositivos: proprietário solicitou cadastro/edição e verificação de estado em submenu; prévia renderizada e testada localmente, aguardando aprovação.
