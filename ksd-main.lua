@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.10 (base V1.10.9; Classic weekly weather layout and shared refresh).
+-- Kindle Smart Display — V1.10.11 (base V1.10.10; Classic devices layout and options submenu).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -55,6 +55,7 @@ local function weatherDescription(code)
 end
 
 local ICONS = {
+    ksd_wol_gear = {26,2,12,25,3,14,25,4,14,25,5,14,25,6,3,36,6,3,14,7,3,24,7,4,36,7,4,47,7,3,13,8,6,24,8,4,36,8,4,45,8,6,12,9,8,24,9,4,36,9,4,44,9,8,11,10,17,36,10,17,10,11,5,17,11,10,37,11,10,49,11,5,9,12,5,18,12,9,37,12,9,50,12,5,8,13,5,20,13,4,40,13,4,51,13,5,7,14,5,52,14,5,7,15,4,53,15,4,7,16,4,53,16,4,8,17,4,52,17,4,8,18,5,51,18,5,9,19,4,51,19,4,10,20,4,28,20,8,50,20,4,10,21,4,26,21,12,50,21,4,10,22,4,24,22,16,50,22,4,10,23,4,23,23,7,34,23,7,50,23,4,7,24,6,22,24,6,36,24,6,51,24,6,3,25,10,22,25,4,38,25,4,51,25,10,2,26,11,21,26,4,39,26,4,51,26,11,2,27,9,21,27,4,39,27,4,53,27,9,2,28,4,20,28,4,40,28,4,58,28,4,2,29,4,20,29,4,40,29,4,58,29,4,2,30,4,20,30,3,41,30,3,58,30,4,2,31,4,20,31,3,41,31,3,58,31,4,2,32,4,20,32,3,41,32,3,58,32,4,2,33,4,20,33,3,41,33,3,58,33,4,2,34,4,20,34,4,40,34,4,58,34,4,2,35,4,20,35,4,40,35,4,58,35,4,2,36,9,21,36,4,39,36,4,53,36,9,2,37,11,21,37,4,39,37,4,51,37,11,3,38,10,22,38,4,38,38,4,51,38,10,7,39,6,22,39,6,36,39,6,51,39,6,10,40,4,23,40,7,34,40,7,50,40,4,10,41,4,24,41,16,50,41,4,10,42,4,26,42,12,50,42,4,10,43,4,28,43,8,50,43,4,9,44,4,51,44,4,8,45,5,51,45,5,8,46,4,52,46,4,7,47,4,53,47,4,7,48,4,53,48,4,7,49,5,52,49,5,8,50,5,20,50,4,40,50,4,51,50,5,9,51,5,18,51,9,37,51,9,50,51,5,10,52,5,17,52,10,37,52,10,49,52,5,11,53,17,36,53,17,12,54,8,24,54,4,36,54,4,44,54,8,13,55,6,24,55,4,36,55,4,45,55,6,14,56,3,24,56,4,36,56,4,47,56,3,25,57,3,36,57,3,25,58,14,25,59,14,25,60,14,26,61,12},
     ksd_refresh = {25,2,3,25,3,3,13,4,6,25,4,3,10,5,12,25,5,3,9,6,14,25,6,3,8,7,5,19,7,5,25,7,3,7,8,4,21,8,2,25,8,3,6,9,4,25,9,3,5,10,4,25,10,3,5,11,3,16,11,12,5,12,3,16,12,12,4,13,3,16,13,11,4,14,3,4,15,3,4,16,3,4,17,3,4,18,3,5,19,3,24,19,2,5,20,3,24,20,3,5,21,4,23,21,4,6,22,4,22,22,4,7,23,4,21,23,4,8,24,5,19,24,5,9,25,14,10,26,12,13,27,6},
     ksd_bulb = {13,1,6,11,2,10,10,3,3,19,3,3,9,4,2,21,4,2,8,5,2,22,5,2,7,6,2,23,6,2,7,7,2,23,7,2,6,8,2,24,8,2,6,9,2,24,9,2,6,10,2,24,10,2,6,11,2,24,11,2,6,12,2,24,12,2,6,13,2,24,13,2,7,14,2,23,14,2,7,15,2,23,15,2,8,16,2,22,16,2,8,17,3,21,17,3,9,18,4,19,18,4,9,19,2,21,19,2,10,20,2,20,20,2,10,21,2,20,21,2,11,22,10,11,23,10,11,25,10,11,26,10,13,28,6,13,29,6},
     ksd_group = {14,1,4,13,2,6,12,3,2,18,3,2,11,4,2,19,4,2,11,5,2,19,5,2,11,6,2,19,6,2,11,7,2,19,7,2,12,8,2,18,8,2,13,9,6,13,10,6,12,11,2,18,11,2,11,12,2,19,12,2,11,13,2,19,13,2,10,14,2,20,14,2,9,15,2,21,15,2,9,16,2,21,16,2,8,17,2,22,17,2,4,18,5,23,18,5,3,19,6,23,19,6,2,20,2,8,20,2,22,20,2,28,20,2,1,21,2,9,21,2,21,21,2,29,21,2,1,22,2,9,22,14,29,22,2,1,23,2,9,23,14,29,23,2,1,24,2,9,24,2,21,24,2,29,24,2,2,25,2,8,25,2,22,25,2,28,25,2,3,26,6,23,26,6,4,27,4,24,27,4},
@@ -2615,6 +2616,7 @@ function DigitalClock:_loadWolDevice()
         if ok then saved=v end
     end
     self.wol_device=cleanWolDevice(saved)
+    self.wol_menu_open=nil
     self.wol_boot_start=nil
     self.wol_status=nil
     self.wol_last_send=nil
@@ -2636,10 +2638,12 @@ function DigitalClock:_wolStatus(message)
     self.wol_status=message
     if self:_wolVisible() and not self.wol_dialog then
         local sx,sy=self.dimen.w/1024,self.dimen.h/758
-        local x,y=math.floor(255*sx),math.floor(283*sy)
+        local classic=self.preview and self.preview.theme=="classic"
+        if classic and self.wol_menu_open then return end
+        local x,y=math.floor(255*sx),math.floor((classic and 354 or 283)*sy)
         UIManager:setDirty(self,"ui",Geom:new{
             x=(self.dimen.x or 0)+x,y=(self.dimen.y or 0)+y,
-            w=math.ceil(720*sx)-x,h=math.ceil(326*sy)-y})
+            w=math.ceil((classic and 625 or 720)*sx)-x,h=math.ceil((classic and 406 or 326)*sy)-y})
     end
 end
 
@@ -2656,6 +2660,7 @@ function DigitalClock:_cancelWolNext()
 end
 
 function DigitalClock:_cancelWolMonitor()
+    self.wol_menu_open=nil
     self:_cancelWolNext();self:_cancelWolProbe()
     -- A navigation change doesn't cancel the physical boot request.
     self.wol_misses=0
@@ -4139,7 +4144,7 @@ function DigitalClock:_refreshTimedPage(now)
     else
         self.visual_forecast_tick_key=nil
     end
-    self:_dirtyTimedRegion(0,0,1024,(self.page==3 or self.page==4) and self.preview.theme=="classic" and 81 or 66)
+    self:_dirtyTimedRegion(0,0,1024,(self.page==3 or self.page==4 or self.page==5) and self.preview.theme=="classic" and 81 or 66)
 end
 
 function DigitalClock:_clockStatusKeys(now)
@@ -4585,14 +4590,15 @@ local function panelPainter(bb,ox,oy,w,h,cache)
             text(value,x,y,rw,rh,sz,false)
         end
     end
-    local function icon(name,x,y,size,invert,shade)
+    local function icon(name,x,y,size,invert,shade,grid)
         local rows=ICONS[name] or ICONS.unknown
+        grid=grid or 32
         local c=ink(shade,invert)
         for i=1,#rows,3 do
-            local rw,rh=rows[i+2]*size/32,size/32
+            local rw,rh=rows[i+2]*size/grid,size/grid
             -- Small Classic pictograms must not lose their one-pixel strokes.
             if shade then rw=math.max(rw,1/sx);rh=math.max(rh,1/sy) end
-            rect(x+rows[i]*size/32,y+rows[i+1]*size/32,rw,rh,c)
+            rect(x+rows[i]*size/grid,y+rows[i+1]*size/grid,rw,rh,c)
         end
     end
     local function dot(cx,cy,r,filled)
@@ -4671,6 +4677,16 @@ local function settingsToggleRect(i)
     return t.x+((i-1)%2)*t.stepx,t.y+math.floor((i-1)/2)*t.stepy,t.w,t.h
 end
 local WOL_LAYOUT={power={x=746,y=217,w=212,h=131},edit={x=34,y=449,w=469,h=90},verify={x=522,y=449,w=469,h=90}}
+-- Classic device controls align with the accepted weather/lighting grid.
+WOL_LAYOUT.classic={
+    card={x=27,y=248,w=970,h=270},
+    power={x=746,y=284,w=218,h=198},
+    menu={x=640,y=284,w=90,h=198},
+    back={x=800,y=175,w=197,h=52},
+    edit={x=27,y=248,w=970,h=117},
+    verify={x=27,y=381,w=970,h=117},
+}
+
 local MAGIC_LAYOUT={
     device={x=36,y=210,w=447,h=121,step=142},
     power={x=391,y=26,w=72,h=70},
@@ -4933,7 +4949,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.10",870,710,121,36,19,false,"right")
+        text("V1.10.11",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -5323,32 +5339,70 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text(status,ff.x,ff.y,ff.w,ff.h,20,false,"right",false,0)
         return
     elseif self.page==5 then
-        header("Dispositivos")
-        card(34,181,957,229,26,pale)
-        -- Simple native e-ink laptop pictogram, no bitmap or extra assets.
-        outline(76,238,136,88,10,4,black)
-        roundfill(63,327,162,14,5,black)
-        rect(113,330,62,3,white)
-        text("Acer Nitro 5",255,217,465,63,44,true,"left")
-        local status=self.wol_status or (self.wol_device and "Pronto para ligar" or "Não cadastrado")
-        text(status,255,283,465,43,25,false,"left")
-        if self.wol_device then
-            text("Wake-on-LAN · Rede local",255,335,465,37,23,false,"left")
-        else text("Cadastre o endereço MAC",255,335,465,37,23,false,"left") end
-        local p=WOL_LAYOUT.power
-        card(p.x,p.y,p.w,p.h,20,self.wol_device and white or pale)
-        icon("power",p.x+84,p.y+17,44)
-        text("Ligar",p.x+8,p.y+72,p.w-16,47,31,true)
-        for _,v in ipairs({{WOL_LAYOUT.edit,"Cadastrar / editar"},{WOL_LAYOUT.verify,"Verificar estado"}}) do
-            local b=v[1]
-            card(b.x,b.y,b.w,b.h,18,white)
-            text(v[2],b.x+12,b.y,b.w-24,b.h,28,true)
+        local m=WOL_LAYOUT.classic
+        local soft,medium,rule=panelGray(6),panelGray(4),panelGray(9)
+        local function deviceCard(b,r,border)
+            roundfill(b.x,b.y,b.w,b.h,r,border or soft)
+            roundfill(b.x+2,b.y+2,b.w-4,b.h-4,r-2,white)
         end
-        if self.wol_device and not self.wol_device.ip then
-            text("IP opcional para verificar se o notebook responde.",34,561,957,50,23,false,"left")
-        elseif self.wol_device then
-            text("A ausência de resposta não confirma desligamento.",34,561,957,50,23,false,"left")
+        local date=self:_getDateString():match("^[^\n]+")
+        text(date,27,22,800,49,26,true,"left",false,0)
+        text(os.date("%H:%M"),880,22,117,49,26,true,"right",false,0)
+        rect(27,80,970,2,rule)
+        text("Dispositivos",27,99,800,58,42,true,"left",false,0)
+        if theme.motif then
+            for i=0,5 do
+                roundfill(886+i*15,118,36,26,13,panelGray(15-math.floor(i/2)))
+            end
         end
+        local open=self.wol_menu_open
+        text(open and "Opções do notebook" or "Notebook",27,180,742,42,25,false,"left",false,0)
+        rect(27,231,970,2,rule)
+        if open then
+            local mb=m.back
+            deviceCard(mb,12)
+            text("Voltar",mb.x+8,mb.y,mb.w-16,mb.h,25,true,nil,false,0)
+            for _,v in ipairs({{m.edit,"Cadastrar / editar","›"},{m.verify,"Verificar estado",""}}) do
+                local b=v[1]
+                deviceCard(b,18)
+                text(v[2],b.x+32,b.y,b.w-150,b.h,34,true,"left",false,0)
+                if v[3]~="" then
+                    text(v[3],b.x+b.w-110,b.y,82,b.h,47,false,nil,false,0)
+                else
+                    icon("ksd_refresh",b.x+b.w-87,b.y+36,44,false,0)
+                end
+            end
+            if self.wol_device and not self.wol_device.ip then
+                text("IP opcional para verificar se o notebook responde.",27,545,970,54,23,false,"left",false,0)
+            elseif self.wol_device then
+                text("A ausência de resposta não confirma desligamento.",27,545,970,54,23,false,"left",false,0)
+            end
+        else
+            deviceCard(m.card,18)
+            -- Native e-ink laptop pictogram.
+            outline(77,324,146,91,10,4,black)
+            roundfill(63,416,174,14,5,black)
+            rect(121,419,58,3,white)
+            text("Acer Nitro 5",255,288,370,61,46,true,"left",false,0)
+            local status=self.wol_status or (self.wol_device and "Pronto para ligar" or "Não cadastrado")
+            text(status,255,354,370,52,27,false,"left",false,0)
+            text(self.wol_device and "Wake-on-LAN · Rede local" or "Cadastre o endereço MAC",255,415,370,43,23,false,"left",false,0)
+            local mb=m.menu
+            deviceCard(mb,18)
+            icon("ksd_wol_gear",mb.x+(mb.w-64)/2,mb.y+(mb.h-64)/2,64,false,0,64)
+            local b=m.power
+            deviceCard(b,18,self.wol_device and soft or rule)
+            icon("power",b.x+(b.w-53)/2,b.y+39,53,false,self.wol_device and 0 or 6)
+            text("Ligar",b.x+10,b.y+105,b.w-20,53,34,true,nil,false,self.wol_device and 0 or 6)
+        end
+        rect(27,676,970,2,rule)
+        local nav=MAGIC_LAYOUT.classic.nav
+        for i=1,5 do
+            local cx=nav.x+nav.step*(i-0.5)
+            roundfill(cx-nav.r,nav.cy-nav.r,2*nav.r,2*nav.r,nav.r,self.page==i and black or medium)
+            if self.page~=i then roundfill(cx-nav.r+1,nav.cy-nav.r+1,2*nav.r-2,2*nav.r-2,nav.r-1,white) end
+        end
+        return
     end
     line(34,703,957);dots()
 end
@@ -5428,6 +5482,7 @@ function DigitalClock:_panelRedraw(force_full)
     local key=tostring(self.page)..":"..tostring(self.settings_open)..":"..tostring(self.night_active)
     if self.preview and self.preview.theme and self.preview.theme~="classic" then key=key..":"..self.preview.theme end
     if self.theme_picker then key=key..":themes" end
+    if self.wol_menu_open and self.page==5 and not self.settings_open then key=key..":wol-menu" end
     local changed=self.visual_layout_key~=key
     self.visual_layout_key=key
     if changed or force_full then self.visual_forecast_tick_key=nil end
@@ -5445,6 +5500,7 @@ function DigitalClock:onPanelSwipe(_,ges)
     if self.magic_controls or self.wol_dialog then return true end
     local was_visible=self:_magicVisible()
     ges=ges or _;local dir=ges and ges.direction
+    self.wol_menu_open=nil
     if self.theme_picker then
         if dir=="north" then
             self.theme_picker=false
@@ -5457,7 +5513,10 @@ function DigitalClock:onPanelSwipe(_,ges)
     elseif not self.settings_open and dir=="west" then self.page=self.page%5+1
     elseif not self.settings_open and dir=="east" then self.page=(self.page+3)%5+1 end
     if self.page==5 and not self.settings_open then self:_startWolMonitor()
-    elseif self.wol_poll or self.wol_next or self.wol_status then self:_cancelWolMonitor() end
+    else
+        self.wol_menu_open=nil
+        if self.wol_poll or self.wol_next or self.wol_status then self:_cancelWolMonitor() end
+    end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then
         self:_resetReturnTimer();self:_startMagicRefresh();return true
@@ -5672,7 +5731,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.10","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.11","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -5957,17 +6016,34 @@ function DigitalClock:onPanelTap(_,ges)
         self:_resetReturnTimer()
         self:_refreshWeatherNow()
         return true
-    elseif (self.page==2 or self.page==3 or self.page==4) and self:_themeSpec().id~="editorial" and
+    elseif (self.page==2 or self.page==3 or self.page==4 or self.page==5) and self:_themeSpec().id~="editorial" and
            inside(MAGIC_LAYOUT.classic.nav.x,MAGIC_LAYOUT.classic.nav.y,MAGIC_LAYOUT.classic.nav.w,758-MAGIC_LAYOUT.classic.nav.y) then
         local n=MAGIC_LAYOUT.classic.nav
         self.page=math.floor((x-n.x)/n.step)+1
-    elseif ((self.page~=2 and self.page~=3 and self.page~=4) or self:_themeSpec().id=="editorial") and y>=710 and x>=412 and x<612 then self.page=math.floor((x-412)/40)+1
+    elseif ((self.page~=2 and self.page~=3 and self.page~=4 and self.page~=5) or self:_themeSpec().id=="editorial") and y>=710 and x>=412 and x<612 then self.page=math.floor((x-412)/40)+1
     elseif self.page==5 then
         local function hit(b) return inside(b.x,b.y,b.w,b.h) end
         self:_resetReturnTimer()
-        if hit(WOL_LAYOUT.power) then self:_sendWol();return true end
-        if hit(WOL_LAYOUT.edit) then self:_showWolDialog();return true end
-        if hit(WOL_LAYOUT.verify) then self:_verifyWol();return true end
+        if self:_themeSpec().id=="classic" then
+            local m=WOL_LAYOUT.classic
+            if hit(self.wol_menu_open and m.back or m.menu) then
+                self.wol_menu_open=not self.wol_menu_open
+                self:_panelRedraw();return true
+            end
+            if self.wol_menu_open then
+                if hit(m.edit) or hit(m.verify) then
+                    self.wol_menu_open=nil
+                    self:_panelRedraw()
+                    if hit(m.edit) then self:_showWolDialog() else self:_verifyWol() end
+                end
+                return true
+            end
+            if hit(m.power) then self:_sendWol();return true end
+        else
+            if hit(WOL_LAYOUT.power) then self:_sendWol();return true end
+            if hit(WOL_LAYOUT.edit) then self:_showWolDialog();return true end
+            if hit(WOL_LAYOUT.verify) then self:_verifyWol();return true end
+        end
     elseif self.page==2 then
         local m=self:_themeSpec().id=="editorial" and MAGIC_LAYOUT or MAGIC_LAYOUT.classic
         for _,b in ipairs(m.group) do
@@ -5997,7 +6073,10 @@ function DigitalClock:onPanelTap(_,ges)
         self:_refreshMagicAfterInteraction()
     end
     if self.page==5 and not self.settings_open then self:_startWolMonitor()
-    elseif self.wol_poll or self.wol_next or self.wol_status then self:_cancelWolMonitor() end
+    else
+        self.wol_menu_open=nil
+        if self.wol_poll or self.wol_next or self.wol_status then self:_cancelWolMonitor() end
+    end
     if not self:_magicVisible() then self:_cancelMagicScan();self:_cancelMagicRefresh()
     elseif not was_visible then
         self:_resetReturnTimer();self:_updateNightTheme();self:_startMagicRefresh();return true
