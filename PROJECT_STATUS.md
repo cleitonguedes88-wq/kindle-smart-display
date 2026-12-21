@@ -20,7 +20,8 @@ Este registro não substitui a verificação da versão instalada no Kindle e do
 | V1.10.4 | 38 | Instalada no Kindle e confirmada nas configurações; busca OTA retornou que já estava atualizada. Integrada a main (PR #54). Visual do relógio aprovado pelo proprietário. |
 | V1.10.5 | 39 | Assinatura remota aprovada pelo proprietário e concluída; **6/6 verificações obrigatórias do GitHub aprovadas**; PR #56 integrado a main. Manifesto, payload e assinatura conferidos no canal OTA. Instalação e funcionamento confirmados pelo proprietário em 21/12/2026. |
 | V1.10.6 | 40 | PR #60 integrado após 6/6 verificações. Proprietário rejeitou a fidelidade visual do layout: alinhamento isolado não implementou toda a prévia aprovada. |
-| V1.10.7 | 41 | Prévia do painter Lua aprovada pelo proprietário; assinatura remota protegida concluída, 6/6 verificações aprovadas, PR #62 integrado. Manifesto, payload e assinatura conferidos no canal OTA. Instalação e validação física pendentes. |
+| V1.10.7 | 41 | Prévia do painter Lua aprovada pelo proprietário; assinatura remota protegida concluída, 6/6 verificações aprovadas, PR #62 integrado. Manifesto, payload e assinatura conferidos no canal OTA. Instalação confirmada pelo registro fotográfico do proprietário; contraste da tela física rejeitado (muito claro). |
+| V1.10.8 | 42 | Correção de contraste aprovada em prévia, assinatura protegida aprovada pelo proprietário; 6/6 verificações aprovadas; PR #65 integrado. Manifesto, payload e assinatura conferidos em main. Validação física pendente. |
 
 - Base OTA V1.10.4: SHA-256 `aa184f92a9fd28ae8da300cc57ce4b889c669c0faf0c76d917e77c9e1cb46eac`.
 - Candidato V1.10.5: commit `b4a3703b1f84aaccbd8f11af0b790719f859aa8e`; SHA-256 `a140fdb786dc6634543bcc0dcfdec9e390ec94969eef1893bc67dbf44c46e0e3`.
@@ -50,13 +51,18 @@ Na grade 1024×758, a geometria aprovada é `device={x=27,y=248,w=436,h=122,step
 - V1.10.6: [PR #60](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/60), commit `3b9a3689c1f016301919b4cc86f05874a3635b87`, SHA-256 `9049337aa8e9e9cc8b90be1eb9d341ce8ca62e5cfb8b058529ae292fcb8b0317`.
 - V1.10.7: [solicitação #61](https://github.com/cleitonguedes88-wq/kindle-smart-display/issues/61), [assinatura](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50868502205), [PR #62](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/62), [6/6 checks](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50868929289), commit `50a1cdc710148c665dbfa6212a2a35ecf5e37cf1`, SHA-256 `6bfc7a4f020fab1651ee298f47ea21218c9f1988db9fce402615f8af619f85a3`.
 
+**Contraste físico — V1.10.8:** a fotografia da V1.10.7 no Kindle mostrou legibilidade insuficiente, apesar de geometria alinhada. O proprietário aprovou o comparativo gerado pelo painter Lua (URW Gothic substituta). Reforço restrito à Iluminação Clássica: textos principais em preto com peso maior, status legível, ícones escuros, contornos de 2 px e divisórias mais definidas. A geometria externa, áreas de toque, repintura regional, arte discreta, controles e demais telas permanecem iguais. O botão indisponível continua distinguível por cinza. A aprovação da prévia não equivale a aprovação física.
+
+- V1.10.8: candidato `75c08c88715b75c53dff76381495eca2e15dce8f`, SHA-256 `362880a56ee20504963546a05905c3e3fa59d69058b916a930eb91f044d9fad0`, [solicitação #64](https://github.com/cleitonguedes88-wq/kindle-smart-display/issues/64), [assinatura remota](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50870668354), [PR #65](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/65), [6/6 checks](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50871050332), commit main `575e230b584d3bd23b90f36fd9cf3b5a1f8d5fdb`. Manifesto OTA sequência 42, 296884 bytes, base V1.10.7. Assinatura validada pelo workflow e integridade OTA aprovada no CI; blobs de manifesto, assinatura e payload em main conferidos com branch assinada.
+- Testes locais: sintaxe, contraste/geometria em quatro resoluções, toque, regiões de repintura, temas/telas não afetados e regressões de controle coletivo e consulta passaram. Cinco testes históricos falharam também na base V1.10.7: test_v1101_editorial, test_v1103_visual_parity, test_v1106_classic_lighting (geometria obsoleta), test_v172_clock_mask e test_v173_clock_layout. Nenhuma nova falha identificada. O teste local específico de contraste ainda precisa ser integrado de forma independente, junto à manutenção das referências históricas.
+
 ## Ordem das próximas etapas
 
 1. Concluído: proprietário aprovou a assinatura remota da V1.10.5 no GitHub.
 2. Concluído: assinatura, PR #56, 6/6 checks e integração protegida, manifesto OTA conferido.
 3. Concluído: proprietário confirmou o funcionamento da V1.10.5 no Kindle em 21/12/2026.
 4. Concluído: documentação e teste de regressão V1.10.5 integrados em PR separado (#58).
-5. V1.10.7 disponibilizada via OTA; aguardar validação física do layout completo e controles da Iluminação antes de avançar.
+5. V1.10.7 instalada; proprietário relatou contraste insuficiente. V1.10.8 publicada pelo OTA para corrigir exclusivamente o contraste. Aguardar validação física da legibilidade, geometria e controles da Iluminação antes de avançar.
 6. Revisar as demais telas Clássicas, uma por vez: Clima diário, Clima semanal, Cenas, Painel oculto/Configurações e Preferências conforme existirem no código atual. Confirmar o que foi aprovado antes de mexer.
 7. Somente depois do refinamento das telas existentes avançar nas novas funcionalidades, mediante decisão do proprietário.
 
@@ -71,3 +77,5 @@ Na grade 1024×758, a geometria aprovada é `device={x=27,y=248,w=436,h=122,step
 - V1.10.5: funcionamento confirmado pelo proprietário após atualização OTA; priorizar agora os alinhamentos visuais aprovados da Iluminação.
 
 - V1.10.7: referência visual integral corrigida e prévia do painter Lua aprovada pelo proprietário; publicação OTA efetuada. Para futuros refinamentos, renderizar prévia a partir do código candidato, comparar com a referência aprovada em toda a tela, verificar geometria e toques, e não publicar apenas uma parte das alterações aprovadas. A validação física continua necessária.
+
+- V1.10.8: proprietário aprovou o comparativo de contraste e a assinatura remota; publicação OTA concluída. Manter as dimensões aprovadas e avaliar o contraste real no e-ink antes de avançar para a próxima tela.
