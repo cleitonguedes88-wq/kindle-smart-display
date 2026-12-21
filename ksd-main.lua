@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.7 (base V1.10.6; restore approved Classic lighting layout).
+-- Kindle Smart Display — V1.10.8 (base V1.10.7; improve Classic lighting E-Ink contrast).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -4890,7 +4890,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.7",870,710,121,36,19,false,"right")
+        text("V1.10.8",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -5100,12 +5100,18 @@ function DigitalClock:_paintDisplay(bb,x,y)
         -- two columns, one shared top and bottom edge on the final row.
         local m=MAGIC_LAYOUT.classic
         local d,p,q=m.device,m.power,m.scene
-        local soft,medium,rule=panelGray(10),panelGray(7),panelGray(12)
+        -- Use dark native E-Ink shades and a two-pixel border. Thin
+        -- regular glyphs and pale one-pixel contours washed out on the PW2.
+        local soft,medium,rule=panelGray(6),panelGray(4),panelGray(9)
+        local function lightCard(x,y,w,h,r,border)
+            roundfill(x,y,w,h,r,border)
+            roundfill(x+2,y+2,w-4,h-4,r-2,white)
+        end
         local date=self:_getDateString():match("^[^\n]+")
-        text(date,27,22,800,49,26,false,"left",false,2)
-        text(os.date("%H:%M"),880,22,117,49,26,false,"right",false,2)
-        rect(27,80,970,1,rule)
-        text("Iluminação",27,99,800,58,42,false,"left",false,3)
+        text(date,27,22,800,49,26,true,"left",false,0)
+        text(os.date("%H:%M"),880,22,117,49,26,true,"right",false,0)
+        rect(27,80,970,2,rule)
+        text("Iluminação",27,99,800,58,42,true,"left",false,0)
         -- Subtle, flat e-ink accent. No alpha or image assets.
         if theme.motif then
             for i=0,5 do
@@ -5113,54 +5119,53 @@ function DigitalClock:_paintDisplay(bb,x,y)
             end
         end
         local function sectionTitle(label,xx,yy,ww)
-            text(label,xx,yy,ww,42,25,false,"left",false,3)
-            rect(xx,yy+51,ww,1,rule)
+            text(label,xx,yy,ww,42,25,true,"left",false,0)
+            rect(xx,yy+51,ww,2,rule)
         end
         sectionTitle("Dispositivos",d.x,180,d.w)
         sectionTitle("Grupo",q.x,180,493)
         for i,l in ipairs(self.lights) do
             local yy=d.y+(i-1)*d.step
-            card(d.x,yy,d.w,d.h,18,white,soft)
+            lightCard(d.x,yy,d.w,d.h,18,soft)
             local ix,iy=d.x+34,yy+49
-            if i==1 then icon("ksd_bed",ix,iy,25,false,5)
+            if i==1 then icon("ksd_bed",ix,iy,25,false,0)
             else
                 -- The approved preview uses a compact grid/brick glyph.
-                outline(ix+3,iy+3,20,19,2,1,panelGray(5))
-                rect(ix+3,iy+9,20,1,panelGray(5));rect(ix+3,iy+16,20,1,panelGray(5))
-                rect(ix+9,iy+3,1,19,panelGray(5));rect(ix+16,iy+3,1,19,panelGray(5))
+                outline(ix+3,iy+3,20,19,2,1,black)
+                rect(ix+3,iy+9,20,1,black);rect(ix+3,iy+16,20,1,black)
+                rect(ix+9,iy+3,1,19,black);rect(ix+16,iy+3,1,19,black)
             end
-            text(l.name,d.x+90,yy+25,245,38,29,false,"left",false,2)
+            text(l.name,d.x+90,yy+25,245,38,29,true,"left",false,0)
             local status=l.status or "A consultar"
             if l.on==true then status="Ligada · "..(l.level and ("~"..l.level.."%") or "—")
             elseif l.on==false then status="Desligada" end
-            text(status,d.x+90,yy+66,245,30,21,false,"left",false,5)
+            text(status,d.x+90,yy+66,245,30,21,false,"left",false,l.on==nil and 3 or 0)
             local unavailable=l.on==nil
-            card(p.x,yy+p.y,p.w,p.h,14,white,unavailable and panelGray(11) or medium)
-            icon("power",p.x+(p.w-25)/2,yy+p.y+(p.h-25)/2,25,false,unavailable and 10 or 5)
+            lightCard(p.x,yy+p.y,p.w,p.h,14,unavailable and panelGray(8) or medium)
+            icon("power",p.x+(p.w-25)/2,yy+p.y+(p.h-25)/2,25,false,unavailable and 6 or 0)
         end
         for _,b in ipairs(m.group) do
-            card(b.x,b.y,b.w,b.h,18,white,medium)
-            outline(b.x,b.y,b.w,b.h,18,2,panelGray(8))
-            icon("power",b.x+(b.w-25)/2,b.y+48,25,false,4)
-            text(b.label,b.x+6,b.y+83,b.w-12,40,25,false,nil,false,2)
+            lightCard(b.x,b.y,b.w,b.h,18,medium)
+            icon("power",b.x+(b.w-25)/2,b.y+48,25,false,0)
+            text(b.label,b.x+6,b.y+83,b.w-12,40,25,true,nil,false,0)
         end
         sectionTitle("Cenas",q.x,456,493)
         for i,b in ipairs(MAGIC_LAYOUT.scenes) do
             local xx=q.x+(i-1)*q.step;local on=self.scene==b.index
-            card(xx,q.y,q.w,q.h,17,white,on and black or soft)
+            lightCard(xx,q.y,q.w,q.h,17,on and black or soft)
             if on then outline(xx,q.y,q.w,q.h,17,2,black) end
-            icon(b.icon,xx+(q.w-25)/2,q.y+22,25,false,5)
-            text(MAGIC_SCENE_NAMES[b.index],xx+3,q.y+65,q.w-6,30,20,false,nil,false,4)
+            icon(b.icon,xx+(q.w-25)/2,q.y+22,25,false,0)
+            text(MAGIC_SCENE_NAMES[b.index],xx+3,q.y+65,q.w-6,30,20,true,nil,false,0)
         end
-        rect(27,676,970,1,rule)
+        rect(27,676,970,2,rule)
         local nav=m.nav
         for i=1,5 do
             local cx=nav.x+nav.step*(i-0.5)
-            roundfill(cx-nav.r,nav.cy-nav.r,2*nav.r,2*nav.r,nav.r,medium)
+            roundfill(cx-nav.r,nav.cy-nav.r,2*nav.r,2*nav.r,nav.r,self.page==i and black or medium)
             if self.page~=i then roundfill(cx-nav.r+1,nav.cy-nav.r+1,2*nav.r-2,2*nav.r-2,nav.r-1,white) end
         end
         local f=m.status
-        text(self.magic_status or "Controle de iluminação",f.x,f.y,f.w,f.h,20,false,"right",false,5)
+        text(self.magic_status or "Controle de iluminação",f.x,f.y,f.w,f.h,20,false,"right",false,0)
         return
     elseif self.page==3 then
         header("Clima do dia")
@@ -5565,7 +5570,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.7","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.8","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
