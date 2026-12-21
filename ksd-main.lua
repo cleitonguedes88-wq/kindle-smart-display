@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.6 (base V1.10.5; align Classic lighting scene cards).
+-- Kindle Smart Display — V1.10.7 (base V1.10.6; restore approved Classic lighting layout).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -4460,7 +4460,15 @@ local function panelPainter(bb,ox,oy,w,h,cache)
         roundfill(x,y,rw,rh,r,black)
         if not filled then roundfill(x+2,y+2,rw-4,rh-4,math.max(0,r-2),white) end
     end
-    local function text(v,x,y,rw,rh,sz,bold,align,invert)
+    local function ink(shade,invert)
+        if invert then return white end
+        if shade then
+            local ok,c=pcall(function() return Blitbuffer.Color8(shade*17) end)
+            if ok and c then return c end
+        end
+        return black
+    end
+    local function text(v,x,y,rw,rh,sz,bold,align,invert,shade)
         local value=tostring(v or "—")
         sz=math.max(9,math.floor(sz*math.min(sx,sy)))
         local function build()
@@ -4468,7 +4476,7 @@ local function panelPainter(bb,ox,oy,w,h,cache)
             repeat
                 if widget then widget:free() end
                 local face,weight=ksdFace(sz,bold)
-                widget=TextWidget:new{text=value,face=face,bold=weight,padding=0,fgcolor=invert and white or black}
+                widget=TextWidget:new{text=value,face=face,bold=weight,padding=0,fgcolor=ink(shade,invert)}
                 measure=widget:getSize()
                 if (measure.w<=rw*sx and measure.h<=rh*sy) or sz<=9 then break end
                 sz=math.max(9,sz-math.max(1,math.floor(sz*0.045)))
@@ -4478,8 +4486,8 @@ local function panelPainter(bb,ox,oy,w,h,cache)
         local retain=#value<=128
         local widget,measure
         if retain then
-            local key=table.concat({rw,rh,sz,bold and 1 or 0,invert and 1 or 0,value},"\0")
-            local slot=cache.slot_mode and table.concat({x,y,rw,rh,sz,bold and 1 or 0,invert and 1 or 0},":") or nil
+            local key=table.concat({rw,rh,sz,bold and 1 or 0,invert and 1 or 0,shade or 0,value},"\0")
+            local slot=cache.slot_mode and table.concat({x,y,rw,rh,sz,bold and 1 or 0,invert and 1 or 0,shade or 0},":") or nil
             widget,measure,retain=cachedPanelText(cache,key,build,slot)
         else widget,measure=build() end
         local offset=align=="left" and 0 or align=="right" and (rw*sx-measure.w) or (rw*sx-measure.w)/2
@@ -4549,9 +4557,15 @@ local function panelPainter(bb,ox,oy,w,h,cache)
             text(value,x,y,rw,rh,sz,false)
         end
     end
-    local function icon(name,x,y,size,invert)
+    local function icon(name,x,y,size,invert,shade)
         local rows=ICONS[name] or ICONS.unknown
-        for i=1,#rows,3 do rect(x+rows[i]*size/32,y+rows[i+1]*size/32,rows[i+2]*size/32,size/32,invert and white or black) end
+        local c=ink(shade,invert)
+        for i=1,#rows,3 do
+            local rw,rh=rows[i+2]*size/32,size/32
+            -- Small Classic pictograms must not lose their one-pixel strokes.
+            if shade then rw=math.max(rw,1/sx);rh=math.max(rh,1/sy) end
+            rect(x+rows[i]*size/32,y+rows[i+1]*size/32,rw,rh,c)
+        end
     end
     local function dot(cx,cy,r,filled)
         roundfill(cx-r,cy-r,2*r,2*r,r,black)
@@ -4637,13 +4651,21 @@ local MAGIC_LAYOUT={
     scenes={{index=1,icon="ksd_bed"},{index=3,icon="sun"},{index=2,icon="book"},{index=4,icon="moon"}},
     scene={x=542,y=454,w=105,step=113,h=149},
 }
--- Same horizontal grid as Editorial, but Classic scene cards share both
--- vertical edges with the third device card (Parede). One geometry for
--- painting, taps and regional refresh; leave Editorial untouched.
-do
-    local d,q=MAGIC_LAYOUT.device,MAGIC_LAYOUT.scene
-    MAGIC_LAYOUT.classic_scene={x=q.x,y=d.y+2*d.step,w=q.w,step=q.step,h=d.h}
-end
+-- Classic layout measured from the owner's definitive preview, using the
+-- full 1024x758 reference grid. Editorial keeps its original geometry.
+MAGIC_LAYOUT.classic={
+    device={x=27,y=248,w=436,h=122,step=139},
+    power={x=369,y=24,w=73,h=74},
+    group={{x=504,y=248,w=237,h=166,label="Ligar todas",action="on"},
+           {x=757,y=248,w=240,h=166,label="Desligar todas",action="off"}},
+    scene={x=504,y=526,w=115,step=126,h=122},
+    heading={x=27,y=180,w=436,h=52},
+    status={x=610,y=690,w=387,h=40},
+    nav={x=450,y=690,step=24,w=120,cy=710,r=5},
+}
+-- The third device and scene row share both vertical edges by construction.
+MAGIC_LAYOUT.classic.scene.y=MAGIC_LAYOUT.classic.device.y+2*MAGIC_LAYOUT.classic.device.step
+MAGIC_LAYOUT.classic.scene.h=MAGIC_LAYOUT.classic.device.h
 function DigitalClock:_redrawMagicReadings(changed,status_mode,scene_changed)
     if not self:_magicVisible() then return end
     local sx,sy=self.dimen.w/1024,self.dimen.h/758
@@ -4652,16 +4674,20 @@ function DigitalClock:_redrawMagicReadings(changed,status_mode,scene_changed)
         local x1,y1=math.ceil((x+w)*sx),math.ceil((y+h)*sy)
         UIManager:setDirty(self,mode,Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0})
     end
-    local d=MAGIC_LAYOUT.device
+    local m=self:_themeSpec().id=="editorial" and MAGIC_LAYOUT or MAGIC_LAYOUT.classic
+    local d=m.device
     if #changed>0 then
         local first,last=changed[1],changed[#changed]
         dirty(status_mode=="flashui" and "flashui" or "ui",d.x,d.y+(first-1)*d.step,d.w,(last-first)*d.step+d.h)
     end
     if scene_changed then
-        local q=self:_themeSpec().id=="editorial" and MAGIC_LAYOUT.scene or MAGIC_LAYOUT.classic_scene
+        local q=m.scene
         dirty("ui",q.x-2,q.y-4,3*q.step+q.w+8,q.h+8)
     end
-    if status_mode then dirty(status_mode,496,655,499,44) end
+    if status_mode then
+        local f=m.status or {x=500,y=659,w=491,h=36}
+        dirty(status_mode,f.x-4,f.y-4,f.w+8,f.h+8)
+    end
 end
 function DigitalClock:_paintDisplay(bb,x,y)
     if not self.panel_open or not self[1] then return end
@@ -4864,7 +4890,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.6",870,710,121,36,19,false,"right")
+        text("V1.10.7",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -5070,47 +5096,72 @@ function DigitalClock:_paintDisplay(bb,x,y)
             text("A ausência de resposta não confirma desligamento.",34,561,957,50,23,false,"left")
         end
     elseif self.page==2 then
-        header("Iluminação")
-        text("Dispositivos",36,150,447,40,26,true,"left")
-        text("Grupo",542,150,447,40,26,true,"left")
-        line(36,192,447);line(542,192,447)
-        local d,p=MAGIC_LAYOUT.device,MAGIC_LAYOUT.power
+        -- Owner-approved Classic lighting screen: thin contours, no fill,
+        -- two columns, one shared top and bottom edge on the final row.
+        local m=MAGIC_LAYOUT.classic
+        local d,p,q=m.device,m.power,m.scene
+        local soft,medium,rule=panelGray(10),panelGray(7),panelGray(12)
+        local date=self:_getDateString():match("^[^\n]+")
+        text(date,27,22,800,49,26,false,"left",false,2)
+        text(os.date("%H:%M"),880,22,117,49,26,false,"right",false,2)
+        rect(27,80,970,1,rule)
+        text("Iluminação",27,99,800,58,42,false,"left",false,3)
+        -- Subtle, flat e-ink accent. No alpha or image assets.
+        if theme.motif then
+            for i=0,5 do
+                roundfill(886+i*15,118,36,26,13,panelGray(15-math.floor(i/2)))
+            end
+        end
+        local function sectionTitle(label,xx,yy,ww)
+            text(label,xx,yy,ww,42,25,false,"left",false,3)
+            rect(xx,yy+51,ww,1,rule)
+        end
+        sectionTitle("Dispositivos",d.x,180,d.w)
+        sectionTitle("Grupo",q.x,180,493)
         for i,l in ipairs(self.lights) do
             local yy=d.y+(i-1)*d.step
-            card(d.x,yy,d.w,d.h,24,pale)
-            if i==1 then icon("ksd_bed",56,yy+41,45)
-            elseif i==2 then
-                rect(57,yy+51,44,2);rect(57,yy+56,44,2)
-                rect(63,yy+58,2,24);rect(94,yy+58,2,24)
+            card(d.x,yy,d.w,d.h,18,white,soft)
+            local ix,iy=d.x+34,yy+49
+            if i==1 then icon("ksd_bed",ix,iy,25,false,5)
             else
-                outline(60,yy+45,38,34,5,2,black)
-                rect(60,yy+56,38,2);rect(60,yy+67,38,2)
-                rect(77,yy+45,2,12);rect(69,yy+56,2,12);rect(88,yy+56,2,12);rect(77,yy+67,2,12)
+                -- The approved preview uses a compact grid/brick glyph.
+                outline(ix+3,iy+3,20,19,2,1,panelGray(5))
+                rect(ix+3,iy+9,20,1,panelGray(5));rect(ix+3,iy+16,20,1,panelGray(5))
+                rect(ix+9,iy+3,1,19,panelGray(5));rect(ix+16,iy+3,1,19,panelGray(5))
             end
-            text(l.name,125,yy+13,256,48,33,true,"left")
+            text(l.name,d.x+90,yy+25,245,38,29,false,"left",false,2)
             local status=l.status or "A consultar"
             if l.on==true then status="Ligada · "..(l.level and ("~"..l.level.."%") or "—")
             elseif l.on==false then status="Desligada" end
-            text(status,125,yy+62,256,35,24,false,"left")
-            outline(p.x,yy+p.y,p.w,p.h,18,2,black)
-            icon("power",p.x+21,yy+p.y+20,30)
+            text(status,d.x+90,yy+66,245,30,21,false,"left",false,5)
+            local unavailable=l.on==nil
+            card(p.x,yy+p.y,p.w,p.h,14,white,unavailable and panelGray(11) or medium)
+            icon("power",p.x+(p.w-25)/2,yy+p.y+(p.h-25)/2,25,false,unavailable and 10 or 5)
         end
-        for _,b in ipairs(MAGIC_LAYOUT.group) do
-            card(b.x,b.y,b.w,b.h,24,b.action=="on" and pale or white,black)
-            outline(b.x,b.y,b.w,b.h,24,2,black)
-            icon("power",b.x+(b.w-40)/2,b.y+24,40)
-            text(b.label,b.x+6,b.y+85,b.w-12,50,27,true)
+        for _,b in ipairs(m.group) do
+            card(b.x,b.y,b.w,b.h,18,white,medium)
+            outline(b.x,b.y,b.w,b.h,18,2,panelGray(8))
+            icon("power",b.x+(b.w-25)/2,b.y+48,25,false,4)
+            text(b.label,b.x+6,b.y+83,b.w-12,40,25,false,nil,false,2)
         end
-        text("Cenas",542,393,447,40,27,true,"left");line(542,437,447)
-        local q=MAGIC_LAYOUT.classic_scene
+        sectionTitle("Cenas",q.x,456,493)
         for i,b in ipairs(MAGIC_LAYOUT.scenes) do
             local xx=q.x+(i-1)*q.step;local on=self.scene==b.index
-            card(xx,q.y,q.w,q.h,19,on and panelGray(12) or pale,on and black or edge)
-            if on then outline(xx,q.y,q.w,q.h,19,2,black) end
-            icon(b.icon,xx+(q.w-44)/2,q.y+15,44)
-            text(MAGIC_SCENE_NAMES[b.index],xx+3,q.y+67,q.w-6,38,20,false)
+            card(xx,q.y,q.w,q.h,17,white,on and black or soft)
+            if on then outline(xx,q.y,q.w,q.h,17,2,black) end
+            icon(b.icon,xx+(q.w-25)/2,q.y+22,25,false,5)
+            text(MAGIC_SCENE_NAMES[b.index],xx+3,q.y+65,q.w-6,30,20,false,nil,false,4)
         end
-        text(self.magic_status or "Controle de iluminação",500,659,491,36,19,false,"right")
+        rect(27,676,970,1,rule)
+        local nav=m.nav
+        for i=1,5 do
+            local cx=nav.x+nav.step*(i-0.5)
+            roundfill(cx-nav.r,nav.cy-nav.r,2*nav.r,2*nav.r,nav.r,medium)
+            if self.page~=i then roundfill(cx-nav.r+1,nav.cy-nav.r+1,2*nav.r-2,2*nav.r-2,nav.r-1,white) end
+        end
+        local f=m.status
+        text(self.magic_status or "Controle de iluminação",f.x,f.y,f.w,f.h,20,false,"right",false,5)
+        return
     elseif self.page==3 then
         header("Clima do dia")
         text(WEATHER_CITY,36,147,460,37,27,true,"left")
@@ -5514,7 +5565,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.6","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.7","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -5794,7 +5845,11 @@ function DigitalClock:onPanelTap(_,ges)
         end
     elseif self.page==1 and self.alert_hit and #self:_activeAlerts()>0 and inside(self.alert_hit[1],self.alert_hit[2],self.alert_hit[3],self.alert_hit[4]) then
         self:_showAlertDetails()
-    elseif y>=710 and x>=412 and x<612 then self.page=math.floor((x-412)/40)+1
+    elseif self.page==2 and self:_themeSpec().id~="editorial" and
+           inside(MAGIC_LAYOUT.classic.nav.x,MAGIC_LAYOUT.classic.nav.y,MAGIC_LAYOUT.classic.nav.w,758-MAGIC_LAYOUT.classic.nav.y) then
+        local n=MAGIC_LAYOUT.classic.nav
+        self.page=math.floor((x-n.x)/n.step)+1
+    elseif (self.page~=2 or self:_themeSpec().id=="editorial") and y>=710 and x>=412 and x<612 then self.page=math.floor((x-412)/40)+1
     elseif self.page==5 then
         local function hit(b) return inside(b.x,b.y,b.w,b.h) end
         self:_resetReturnTimer()
@@ -5802,15 +5857,18 @@ function DigitalClock:onPanelTap(_,ges)
         if hit(WOL_LAYOUT.edit) then self:_showWolDialog();return true end
         if hit(WOL_LAYOUT.verify) then self:_verifyWol();return true end
     elseif self.page==2 then
-        for _,b in ipairs(MAGIC_LAYOUT.group) do
+        local m=self:_themeSpec().id=="editorial" and MAGIC_LAYOUT or MAGIC_LAYOUT.classic
+        for _,b in ipairs(m.group) do
             if inside(b.x,b.y,b.w,b.h) then
                 self:_controlMagicGroup(b.action);self:_refreshMagicAfterInteraction();return true
             end
         end
-        if inside(36,147,447,47) or inside(500,659,491,36) then
+        local h=m.heading or {x=36,y=147,w=447,h=47}
+        local f=m.status or {x=500,y=659,w=491,h=36}
+        if inside(h.x,h.y,h.w,h.h) or inside(f.x,f.y,f.w,f.h) then
             self:_showMagicControls();return true
         end
-        local d,p=MAGIC_LAYOUT.device,MAGIC_LAYOUT.power
+        local d,p=m.device,m.power
         for i,l in ipairs(self.lights) do
             local yy=d.y+(i-1)*d.step
             if inside(p.x,yy+p.y,p.w,p.h) then
@@ -5818,7 +5876,7 @@ function DigitalClock:onPanelTap(_,ges)
             end
             if inside(d.x,yy,d.w,d.h) then self:_showMagicControls(i);return true end
         end
-        local q=self:_themeSpec().id=="editorial" and MAGIC_LAYOUT.scene or MAGIC_LAYOUT.classic_scene
+        local q=m.scene
         for i,b in ipairs(MAGIC_LAYOUT.scenes) do
             if inside(q.x+(i-1)*q.step,q.y,q.w,q.h) then
                 self:_showMagicSceneDialog(b.index);self:_refreshMagicAfterInteraction();return true
