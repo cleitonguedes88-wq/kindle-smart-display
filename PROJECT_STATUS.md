@@ -19,6 +19,8 @@ Este registro não substitui a verificação da versão instalada no Kindle e do
 |---|---:|---|
 | V1.10.4 | 38 | Instalada no Kindle e confirmada nas configurações; busca OTA retornou que já estava atualizada. Integrada a main (PR #54). Visual do relógio aprovado pelo proprietário. |
 | V1.10.5 | 39 | Assinatura remota aprovada pelo proprietário e concluída; **6/6 verificações obrigatórias do GitHub aprovadas**; PR #56 integrado a main. Manifesto, payload e assinatura conferidos no canal OTA. Instalação e funcionamento confirmados pelo proprietário em 21/12/2026. |
+| V1.10.6 | 40 | PR #60 integrado após 6/6 verificações. Proprietário rejeitou a fidelidade visual do layout: alinhamento isolado não implementou toda a prévia aprovada. |
+| V1.10.7 | 41 | Prévia do painter Lua aprovada pelo proprietário; assinatura remota protegida concluída, 6/6 verificações aprovadas, PR #62 integrado. Manifesto, payload e assinatura conferidos no canal OTA. Instalação e validação física pendentes. |
 
 - Base OTA V1.10.4: SHA-256 `aa184f92a9fd28ae8da300cc57ce4b889c669c0faf0c76d917e77c9e1cb46eac`.
 - Candidato V1.10.5: commit `b4a3703b1f84aaccbd8f11af0b790719f859aa8e`; SHA-256 `a140fdb786dc6634543bcc0dcfdec9e390ec94969eef1893bc67dbf44c46e0e3`.
@@ -41,15 +43,20 @@ Este registro não substitui a verificação da versão instalada no Kindle e do
 - Se todas estiverem disponíveis, as três devem responder nos dois sentidos.
 - Estados das fitas devem refletir leitura real; indisponível não deve aparecer como ligada/desligada sem confirmação. Conferir a atualização automática após a interação.
 
-**Refino visual aprovado em prévia, ainda não implementado:** na tela Clássica de Iluminação, alinhar horizontalmente a borda superior E inferior dos quatro cartões de Cenas com o cartão Parede, de acordo com as duas marcações enviadas pelo proprietário. Não mudar o conceito dos cartões, disposição ou layout aprovado. Aplicar separadamente após validar o bug.
+**Refino visual da Iluminação:** V1.10.6 implementou apenas o alinhamento de Cenas e foi rejeitada visualmente pelo proprietário. A última imagem de referência (21/12/2026) é definitiva: contornos finos sem preenchimento de todos os cartões, duas colunas com margens externas iguais, botões coletivos mais altos, ícones pequenos, tipografia delicada, bordas superiores e inferiores das quatro cenas alinhadas ao cartão Parede, rodapé limpo e detalhe de cinza discreto. A V1.10.7 implementou o layout completo, não somente o alinhamento. Preview renderizado a partir do painter Lua com fonte substituta URW Gothic aprovado pelo proprietário. Não confundir prévia com validação física.
+
+Na grade 1024×758, a geometria aprovada é `device={x=27,y=248,w=436,h=122,step=139}`, `scene={x=504,y=526,w=115,step=126,h=122}`, grupo à direita x=504/757 e y=248, h=166. Alterações restritas à Iluminação Clássica; Editorial e demais páginas preservados. Áreas de toque e repintura regional acompanham a geometria. Suítes locais de sintaxe, grupo, consultas e regressão visual/toque passaram em quatro resoluções; quatro testes históricos continuam pendentes (duas referências visuais antigas e dois testes obsoletos do relógio).
+
+- V1.10.6: [PR #60](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/60), commit `3b9a3689c1f016301919b4cc86f05874a3635b87`, SHA-256 `9049337aa8e9e9cc8b90be1eb9d341ce8ca62e5cfb8b058529ae292fcb8b0317`.
+- V1.10.7: [solicitação #61](https://github.com/cleitonguedes88-wq/kindle-smart-display/issues/61), [assinatura](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50868502205), [PR #62](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/62), [6/6 checks](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50868929289), commit `50a1cdc710148c665dbfa6212a2a35ecf5e37cf1`, SHA-256 `6bfc7a4f020fab1651ee298f47ea21218c9f1988db9fce402615f8af619f85a3`.
 
 ## Ordem das próximas etapas
 
 1. Concluído: proprietário aprovou a assinatura remota da V1.10.5 no GitHub.
 2. Concluído: assinatura, PR #56, 6/6 checks e integração protegida, manifesto OTA conferido.
 3. Concluído: proprietário confirmou o funcionamento da V1.10.5 no Kindle em 21/12/2026.
-4. Integrar documentação e teste de regressão em PR separado, sem modificar o pacote OTA.
-5. Implementar os alinhamentos visuais já aprovados da Iluminação; validar no Kindle pelo mesmo OTA.
+4. Concluído: documentação e teste de regressão V1.10.5 integrados em PR separado (#58).
+5. V1.10.7 disponibilizada via OTA; aguardar validação física do layout completo e controles da Iluminação antes de avançar.
 6. Revisar as demais telas Clássicas, uma por vez: Clima diário, Clima semanal, Cenas, Painel oculto/Configurações e Preferências conforme existirem no código atual. Confirmar o que foi aprovado antes de mexer.
 7. Somente depois do refinamento das telas existentes avançar nas novas funcionalidades, mediante decisão do proprietário.
 
@@ -62,3 +69,5 @@ Este registro não substitui a verificação da versão instalada no Kindle e do
 - Aprovado pelo proprietário: criar diretrizes permanentes e registro de continuidade para evitar perda de decisões entre conversas.
 
 - V1.10.5: funcionamento confirmado pelo proprietário após atualização OTA; priorizar agora os alinhamentos visuais aprovados da Iluminação.
+
+- V1.10.7: referência visual integral corrigida e prévia do painter Lua aprovada pelo proprietário; publicação OTA efetuada. Para futuros refinamentos, renderizar prévia a partir do código candidato, comparar com a referência aprovada em toda a tela, verificar geometria e toques, e não publicar apenas uma parte das alterações aprovadas. A validação física continua necessária.
