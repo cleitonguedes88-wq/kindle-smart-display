@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.3 (base V1.10.2; regular-weight tall glyphs and signed maintenance).
+-- Kindle Smart Display — V1.10.4 (base V1.10.2; regular-weight tall glyphs and signed maintenance).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -4859,7 +4859,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.3",870,710,121,36,19,false,"right")
+        text("V1.10.4",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -5509,7 +5509,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.3","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.4","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
