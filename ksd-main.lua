@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.4 (base V1.10.2; regular-weight tall glyphs and signed maintenance).
+-- Kindle Smart Display — V1.10.5 (base V1.10.4; independent group power control).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -3006,7 +3006,7 @@ function DigitalClock:_magicOperationReady(op)
     end
     return true
 end
-function DigitalClock:_startMagicOperation(body,priority_index)
+function DigitalClock:_startMagicOperation(body,priority_index,allow_group_preempt)
     if self.magic_operation then return end -- no queued or duplicate gestures
     if not self:_magicVisible() or not self:_magicOnline() then
         self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return
@@ -3016,12 +3016,12 @@ function DigitalClock:_startMagicOperation(body,priority_index)
     end
     if self.magic_refresh then
         local light=priority_index and self.lights[priority_index]
-        if not light or not light.magic_state or type(light.on)~="boolean" then
+        if not allow_group_preempt and (not light or not light.magic_state or type(light.on)~="boolean") then
             self:_resetReturnTimer()
             self.magic_status=priority_index and "Aguarde a consulta desta fita." or "Conclua a consulta das fitas primeiro."
             self:_redrawMagicReadings({},"ui",false);return
         end
-        -- A confirmed individual target may preempt only read-only polling.
+        -- A confirmed individual target or explicit group power may preempt only read-only polling.
         -- The operation still checks identity and fresh state before any write.
         self:_cancelMagicRead()
     end
@@ -3369,70 +3369,64 @@ function DigitalClock:_applyMagicSceneBody(index)
     if matched==3 then self.scene=index;self.magic_status="Cena aplicada · 3/3";self:_magicSceneNotice(MAGIC_SCENE_NAMES[index].." aplicada. 3/3 confirmadas.")
     else self.magic_status=matched.."/3 · cena incompleta";self:_magicSceneNotice("Nem todos os estados foram confirmados. Atualize antes de tentar novamente.") end
 end
--- Explicit group power only. Verify all three endpoints before any write.
+-- Explicit group power: individual failures must never block other endpoints.
+-- Preserve operation-wide cancellation, endpoint identity and one write per target.
 function DigitalClock:_controlMagicGroupBody(action)
     if action~="on" and action~="off" then return end
+    local op=self.magic_operation
+    if not op or not self:_magicOperationReady(op) then return end
     self:_resetReturnTimer()
-    if not self:_magicVisible() or not self:_magicOnline() then self:_magicSceneNotice("Conecte o Kindle ao Wi-Fi local.");return end
-    if self.magic_refresh or self.magic_tcp_poll or self.magic_wizard or self.magic_udp then
-        self:_magicSceneNotice("Conclua a consulta ou cadastro primeiro.");return
-    end
+    self.scene=0
     local want=action=="on"
-    local plans={}
-    local started=false
-    local completed=0
-    local function ready(i,entry)
-        return self:_magicVisible() and self:_magicOnline()
-            and self.magic_registry[tostring(i)]==entry
-    end
-    local function fail(i,reason)
-        self.scene=0;self:_invalidateMagicStates()
-        self.magic_status=started and (completed.."/3 · grupo incompleto") or "Grupo bloqueado"
-        self:_magicSceneNotice(self.lights[i].name..": "..tostring(reason or "estado não confirmado")..
-            (started and ". Alterações anteriores podem permanecer. Os estados serão atualizados automaticamente. Nenhum reenvio automático."
-                or ". Nenhum comando enviado."))
-    end
+    local order,unknown,confirmed={},{},{}
+    -- Cached availability only determines order; every endpoint is freshly checked.
     for i=1,3 do
-        local entry=self.magic_registry[tostring(i)]
-        if not entry or not ready(i,entry) then fail(i,"Cadastro ou rede indisponível");return end
-        local state,err=magicSceneRead(self,entry)
-        self:_applyMagicReading(i,state,err)
-        if not state or not ready(i,entry) then fail(i,err or "Rede ou associação alterada");return end
-        plans[i]={entry=entry,before=state.on}
+        local light=self.lights[i]
+        local list=(light.magic_state and type(light.on)=="boolean") and order or unknown
+        list[#list+1]=i
     end
-    for i,plan in ipairs(plans) do
-        if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
-        local state,err=magicSceneRead(self,plan.entry)
-        if not state or not ready(i,plan.entry) then fail(i,err or "Rede ou associação alterada");return end
-        if state.on~=plan.before then fail(i,"O estado mudou durante a consulta");return end
-        if state.on~=want then
-            self.scene=0;started=true
-            local sent,why=sendMagicPower(self,plan.entry,want)
-            -- Read only: tolerate delayed controller state; never repeat the power write.
+    for _,i in ipairs(unknown) do order[#order+1]=i end
+    local function ready()
+        return self:_magicOperationReady(op)
+    end
+    for _,i in ipairs(order) do
+        if not ready() then return end
+        local entry=op.registry[i]
+        local state,err=magicSceneRead(self,entry)
+        if not ready() then return end
+        if state and state.on~=want then
+            local _,why=sendMagicPower(self,entry,want)
+            -- Explicit ON/OFF is idempotent; never automatically resend, even
+            -- if transport reports failure. Verify actual device state instead.
             for _,delay in ipairs({0.25,0.25,0.50}) do
                 coroutine.yield(delay)
-                if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
-                state,err=magicSceneRead(self,plan.entry)
-                if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
+                if not ready() then return end
+                state,err=magicSceneRead(self,entry)
+                if not ready() then return end
                 if state and state.on==want then break end
-                if err=="MAC não confirmado. Confira IP e recadastre." or err=="Rede local diferente" then
-                    fail(i,err);return
-                end
+                if err=="MAC não confirmado. Confira IP e recadastre." or err=="Rede local diferente" then break end
             end
-            if not sent or not state or state.on~=want then
-                fail(i,why or err or "Comando não confirmado");return
-            end
+            err=err or (not state and why or nil)
         end
-        self:_applyMagicReading(i,state);completed=completed+1
+        self:_applyMagicReading(i,state,err)
+        if state and state.on==want then confirmed[#confirmed+1]=i end
+        self:_redrawMagicReadings({i},nil,true)
     end
-    completed=0
-    for i,plan in ipairs(plans) do
-        if not ready(i,plan.entry) then fail(i,"Rede ou associação alterada");return end
-        local state,err=magicSceneRead(self,plan.entry)
-        if not state or not ready(i,plan.entry) or state.on~=want then fail(i,err or "Estado final não confirmado");return end
-        self:_applyMagicReading(i,state);completed=completed+1
+    -- Final readback of confirmed targets only: another app may change a strip
+    -- during the operation. Unreachable targets do not trigger more writes.
+    local completed=0
+    for _,i in ipairs(confirmed) do
+        if not ready() then return end
+        local state,err=magicSceneRead(self,op.registry[i])
+        if not ready() then return end
+        self:_applyMagicReading(i,state,err)
+        if state and state.on==want then completed=completed+1 end
     end
-    self.magic_status=(want and "Todas ligadas" or "Todas desligadas").." · 3/3"
+    if completed==3 then
+        self.magic_status=(want and "Todas ligadas" or "Todas desligadas").." · 3/3"
+    else
+        self.magic_status=completed.."/3 confirmadas · "..(completed==0 and "sem confirmação" or "controle parcial")
+    end
     self:_resetReturnTimer();self:_panelRedraw()
 end
 
@@ -3453,7 +3447,8 @@ function DigitalClock:_applyMagicScene(index)
 end
 
 function DigitalClock:_controlMagicGroup(action)
-    self:_startMagicOperation(function() self:_controlMagicGroupBody(action) end)
+    if action~="on" and action~="off" then return end
+    self:_startMagicOperation(function() self:_controlMagicGroupBody(action) end,nil,true)
 end
 
 -- The secondary controls are a small modal within the existing custom painter.
@@ -4859,7 +4854,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.4",870,710,121,36,19,false,"right")
+        text("V1.10.5",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -5509,7 +5504,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.4","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.5","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
