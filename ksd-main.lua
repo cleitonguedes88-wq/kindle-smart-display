@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.16 (base V1.10.15; Christmas eve exception).
+-- Kindle Smart Display — V1.10.17 (base V1.10.16; signed OTA service maintenance, stage 2A).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -1362,6 +1362,990 @@ return Service
                 NativePut.put(path,bytes,lfs,lock.held,true)
                 assert(hash(readFile(path,1048576))=="deb1f116f5278ac7c47becb9d7a7e5ec81c6f86c9c7f312a32d0a0edd10d8327","Verificação final da correção falhou")
                 return "Correção OTA gravada e backup preservado. Reinicie o KOReader antes da próxima consulta."
+            elseif action=="ota2" then
+                local folder=root.."/plugins/ksd_ota_validacao.koplugin"
+                safeDir(folder)
+                -- Only a known, fully initialized updater on a verified active installation.
+                assert(info.highest>=51 and info.pending=="-", "Instalação OTA não finalizada")
+                local marker,_,markerErr=lfs.symlinkattributes("/tmp/ksd-seamless-production-v1","mode")
+                assert(not marker and markerErr==2,"Retorno OTA pendente; nenhuma substituição")
+                local launcher,_,launcherErr=lfs.symlinkattributes(root.."/ota/koreader.updated.tar","mode")
+                safeDir(root.."/ota")
+                assert(not launcher and launcherErr==2,"Atualização do KOReader pendente")
+                local size=Screen:getSize()
+                assert(size.w>size.h and not Device.screen_saver_mode and type(UIManager.restartKOReader)=="function","Sessão não preparada")
+                local expected={
+                    ["clock_guard.lua"]="1ae7dbd1ade25ccb8538d7c7a72bf701ecf77a82a0291880306a3d13e0b78e4f",
+                    ["main.lua"]="3197aba189982a2cdd3a11146344773f2d885cdaffaa11554774113797fa4e03",
+                    ["probe_backend.lua"]="8492d4e7bba7951d17dfaea342ee1906cd4345b0b536b7a094bd9d263376c2dd",
+                    ["probe_launcher.lua"]="1ae81bb643e24d8b20b4487360aef59094c94097449545d4db30dc522f4007d5",
+                    ["probe_renderer.lua"]="e65ec21a7f2ca7126a51c9132b64fe9f1232cd133b4cdf2cef0901a4182a6aba",
+                    ["probe_screen.lua"]="88675e5af247263b6b92fd262b08234eb5fe0f183b5348dcc9e7a51c57696024",
+                    ["record.lua"]="fd5cc5e187d8772fd93e6b75751b4f1e7d2eefdf3d65ea4eb2ea762c670ded27",
+                    ["release_query.lua"]="d1fffe0df0c5905df1f54199f1f5e251e7f98b1b8cf4db292884ab6625015e68",
+                    ["seamless.lua"]="7c8976a3f06262149f776861c13ae8b6e72582f59441af8925027400a848682d",
+                    ["session_identity.lua"]="48928477664c741be51e970283d6d8ee30a180be8cadcc328d36b34a99804705",
+                    ["worker.lua"]="72b8599ab6f64bc1a48128e76a059e597a3d84bdbc47b32dd126a528f7042dcb",
+                }
+                for name,expectedHash in pairs(expected) do
+                    assert(hash(readFile(folder.."/"..name,131072))==expectedHash,"Componente OTA não reconhecido: "..name)
+                end
+                local path=folder.."/service.lua"
+                local original=readFile(path,131072)
+                local originalHash=hash(original)
+                local revised=[=====[-- KSD OTA 5: manual signed updates, independent local recovery.
+if package.loaded.ksd_ota_service_v1 then return package.loaded.ksd_ota_service_v1 end
+local UIManager=require("ui/uimanager")
+local InfoMessage=require("ui/widget/infomessage")
+local ConfirmBox=require("ui/widget/confirmbox")
+local util=require("ffi/util")
+local lfs=require("libs/libkoreader-lfs")
+local DataStorage=require("datastorage")
+local NativeLock=(function()
+-- Experimental Linux cooperative lock. Supports ARM32 and x86_64 ABI.
+-- Requires a pre-provisioned persistent regular file in a trusted directory.
+-- Never creates, truncates, renames, unlinks or writes the file. Not a proof
+-- of exclusion of non-cooperative legacy processes.
+local ffi=require("ffi")
+assert(ffi.os=="Linux","unsupported OS")
+local nofollow=({arm=32768,x64=131072})[ffi.arch]
+assert(nofollow,"unsupported architecture")
+ffi.cdef[[
+int open(const char *pathname,int flags,...);
+int close(int fd);
+int flock(int fd,int operation);
+int fcntl(int fd,int cmd,...);
+]]
+local C=ffi.C
+local M={}
+local function same(a,b)
+    return type(a)=="table" and type(b)=="table" and a.mode=="file" and b.mode=="file" and
+        type(a.dev)=="number" and type(a.ino)=="number" and a.ino>0 and
+        a.dev==b.dev and a.ino==b.ino and a.nlink==1 and b.nlink==1
+end
+function M.new(path,lfs)
+    assert(type(path)=="string" and path:sub(1,1)=="/" and path:sub(-1)~="/" and not path:find("//",1,true) and not path:find("%c"),"bad path")
+    for part in path:gmatch("[^/]+") do assert(part~="." and part~="..","bad path") end
+    local function lookup()
+        local parent=assert(path:match("^(.*)/[^/]+$"))
+        local current=""
+        for part in parent:gmatch("[^/]+") do
+            current=current.."/"..part
+            assert(lfs.symlinkattributes(current,"mode")=="directory","unsafe ancestor")
+        end
+        local a=lfs.symlinkattributes(path)
+        assert(same(a,a),"unsafe lock file")
+        return a
+    end
+    local function fdIdentity(fd)
+        return lfs.attributes("/proc/self/fd/"..tonumber(fd))
+    end
+    local initial=lookup()
+    local live
+    local function held()
+        if not live then return false end
+        local ok,value=pcall(function()
+            return same(initial,lookup()) and same(initial,fdIdentity(live)) and C.fcntl(live,1)==1
+        end)
+        return ok and value==true
+    end
+    local function acquire()
+        assert(not live,"lock already held")
+        assert(same(initial,lookup()),"lock inode changed")
+        -- O_RDWR | O_NOFOLLOW | O_CLOEXEC. No O_CREAT and no O_TRUNC.
+        local fd=C.open(path,2+nofollow+524288)
+        if fd<0 then return false,"open failed" end
+        local ok,err=pcall(function()
+            assert(same(initial,fdIdentity(fd)) and same(initial,lookup()),"file identity changed")
+            assert(C.fcntl(fd,1)==1,"close-on-exec missing")
+            assert(C.flock(fd,2+4)==0,"lock unavailable") -- LOCK_EX|LOCK_NB
+            assert(same(initial,fdIdentity(fd)) and same(initial,lookup()),"lock inode changed")
+        end)
+        if not ok then
+            assert(C.close(fd)==0,"close failed after rejection")
+            return false,tostring(err)
+        end
+        live=fd
+        return true
+    end
+    local function release()
+        assert(live~=nil,"no lock held")
+        local fd=live;live=nil
+        assert(C.close(fd)==0,"close failed")
+    end
+    return {
+        acquire=acquire,held=held,release=release,
+        withLock=function(fn)
+            assert(acquire(),"cannot acquire exclusive cooperative lock")
+            local ok,res=pcall(fn)
+            local intact=held()
+            release()
+            assert(intact,"lock identity lost")
+            if not ok then error(res,0)end
+            return res
+        end,
+    }
+end
+return M
+end)()
+local NativePut=(function()
+-- Experimental Linux file replacement; not an installed OTA adapter.
+-- Caller supplies a trusted, canonical directory and a live cooperative lock.
+-- Only callers handling authenticated, disposable staging may quarantine an
+-- abandoned native temp. Never touch legacy .ksd-tmp files or pending state.
+-- Failure after rename means uncertain durability, not rollback.
+local ffi=require("ffi")
+assert(ffi.os=="Linux","unsupported OS")
+local flags=({arm={dir=16384,nofollow=32768},x64={dir=65536,nofollow=131072}})[ffi.arch]
+assert(flags,"unsupported architecture")
+ffi.cdef[[
+int open(const char *pathname,int flags,...);
+int openat(int dirfd,const char *pathname,int flags,...);
+int close(int fd);
+int fsync(int fd);
+long read(int fd,void *buf,size_t count);
+long write(int fd,const void *buf,size_t count);
+int renameat(int olddirfd,const char *oldpath,int newdirfd,const char *newpath);
+]]
+local C=ffi.C
+local CLOEXEC=524288
+local MAX=1048576
+local M={}
+local function canonical(path)
+    assert(type(path)=="string" and path:sub(1,1)=="/" and path:sub(-1)~="/" and not path:find("//",1,true) and not path:find("%c"),"bad path")
+    for part in path:gmatch("[^/]+")do assert(part~="." and part~="..","bad path")end
+end
+local function same(a,b)
+    return type(a)=="table" and type(b)=="table" and a.mode==b.mode
+        and type(a.dev)=="number" and type(a.ino)=="number" and a.ino>0
+        and a.dev==b.dev and a.ino==b.ino
+end
+local function regular(a)
+    return type(a)=="table" and a.mode=="file" and a.nlink==1 and same(a,a)
+end
+function M.put(path,data,lfs,held,quarantine)
+    canonical(path)
+    assert(type(data)=="string" and #data>0 and #data<=MAX,"invalid bytes")
+    assert(type(held)=="function","lock required")
+    local dir,name=path:match("^(.*)/([^/]+)$")
+    assert(dir and #dir>0 and #name<=180 and name:match("^[A-Za-z0-9_.%-]+$"),"bad leaf")
+    local tmp=name..".ksd-141-tmp"
+    local function guard()
+        assert(held()==true,"lock lost")
+    end
+    local function ancestors()
+        local prefix=""
+        for part in dir:gmatch("[^/]+")do
+            prefix=prefix.."/"..part
+            assert(lfs.symlinkattributes(prefix,"mode")=="directory","unsafe ancestor")
+        end
+        return assert(lfs.symlinkattributes(dir))
+    end
+    guard()
+    local priorDir=ancestors()
+    local d=C.open(dir,flags.dir+flags.nofollow+CLOEXEC)
+    assert(d>=0,"directory open failed")
+    local t
+    local function closeTemp()
+        if t~=nil then local fd=t;t=nil;assert(C.close(fd)==0,"temporary close failed")end
+    end
+    local prefix="/proc/self/fd/"..tonumber(d)
+    local function stat(leaf)
+        local a,err,errno=lfs.symlinkattributes(prefix.."/"..leaf)
+        if not a then assert(errno==2,"path unavailable: "..tostring(err));return nil end
+        assert(regular(a),"unsafe file")
+        return a
+    end
+    local function directoryStillSame()
+        guard()
+        assert(same(priorDir,ancestors()) and same(priorDir,lfs.attributes(prefix)),"directory changed")
+    end
+    local function readExact(leaf,expected)
+        local fd=C.openat(d,leaf,flags.nofollow+CLOEXEC)
+        assert(fd>=0,"readback open failed")
+        local ok,err=pcall(function()
+            local a=lfs.attributes("/proc/self/fd/"..tonumber(fd))
+            assert(regular(a) and same(a,stat(leaf)),"readback identity mismatch")
+            local chunks,n={},0
+            local buf=ffi.new("uint8_t[8192]")
+            while true do
+                local r=tonumber(C.read(fd,buf,math.min(8192,#expected+1-n)))
+                assert(r>=0,"readback failed")
+                if r==0 then break end
+                n=n+r
+                assert(n<=#expected,"readback too long")
+                chunks[#chunks+1]=ffi.string(buf,r)
+            end
+            assert(table.concat(chunks)==expected,"readback mismatch")
+        end)
+        assert(C.close(fd)==0,"readback close failed")
+        if not ok then error(err,0)end
+    end
+    local ok,err=pcall(function()
+        directoryStillSame()
+        local before=stat(name)
+        local stale=stat(tmp)
+        if stale then
+            assert(quarantine==true,"interrupted temporary exists; stop")
+            -- Preserve evidence; never overwrite a recovery file. The persistent
+            -- operation lock is held before any mutation and through fsync.
+            local archive
+            for i=1,16 do
+                local candidate=tmp..".recovery-"..i
+                if stat(candidate)==nil then archive=candidate;break end
+            end
+            assert(archive,"temporary recovery slots exhausted")
+            assert(C.fsync(d)==0,"directory fsync unsupported")
+            directoryStillSame()
+            assert(same(stale,stat(tmp)) and stat(archive)==nil,"temporary changed")
+            assert(C.renameat(d,tmp,d,archive)==0,"temporary quarantine failed")
+            assert(C.fsync(d)==0,"temporary quarantine durability uncertain")
+            directoryStillSame()
+            assert(stat(tmp)==nil and same(stale,stat(archive)),"temporary quarantine identity mismatch")
+        end
+        -- Check directory fsync support before creating or replacing anything.
+        assert(C.fsync(d)==0,"directory fsync unsupported")
+        directoryStillSame()
+        -- O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC.
+        t=C.openat(d,tmp,1+64+128+flags.nofollow+CLOEXEC,ffi.new("int",384))
+        if t<0 then t=nil;error("temporary create failed")end
+        local created=lfs.attributes("/proc/self/fd/"..tonumber(t))
+        assert(regular(created) and same(created,stat(tmp)),"temporary identity mismatch")
+        local offset=0
+        local ptr=ffi.cast("const uint8_t *",data)
+        while offset<#data do
+            guard()
+            local n=tonumber(C.write(t,ptr+offset,#data-offset))
+            assert(n>0 and n<=#data-offset,"write failed")
+            offset=offset+n
+        end
+        assert(C.fsync(t)==0,"file fsync failed")
+        closeTemp()
+        readExact(tmp,data)
+        directoryStillSame()
+        local current=stat(name)
+        assert((before==nil and current==nil) or same(before,current),"destination changed")
+        assert(same(created,stat(tmp)),"temporary changed")
+        -- Persist temporary directory entry before committing replacement.
+        assert(C.fsync(d)==0,"temporary directory fsync failed")
+        directoryStillSame()
+        assert(C.renameat(d,tmp,d,name)==0,"rename failed")
+        -- On failure here never pretend that the old destination still exists.
+        assert(C.fsync(d)==0,"replacement durability uncertain")
+        directoryStillSame()
+        assert(same(created,stat(name)) and stat(tmp)==nil,"replacement identity mismatch")
+        readExact(name,data)
+    end)
+    local closed,closeErr=pcall(closeTemp)
+    local dirClosed=C.close(d)==0
+    assert(closed and dirClosed,closeErr or "directory close failed")
+    if not ok then error(err,0)end
+    return true
+end
+return M
+end)()
+local function unhex(s)
+    return (s:gsub("%x%x",function(b) return string.char(tonumber(b,16)) end))
+end
+-- Production public key supplied by the owner, embedded locally, never fetched.
+local pub=unhex("308201a2300d06092a864886f70d01010105000382018f003082018a0282018100a41352c86fef00048ad05b129afae719c0347dd39ab5d841a95f33895bb8c3b4f45fbc330058498a8cd55cffb85189a5f8905319f684de67f91f9579e68622bded4c81b1f77f47966fc1f5bdcb6a52a9ca99a6ca66d9eda9d9a22c85dd60bc028abd43042868c1172042fa3607a81136208a40ad7ba76bc27a4f51604d152c0056267d131e8ca1d5261f9028b4754724a081ed12e36678ac5e24559dcbfb06972d53397500a41083d72e37c0bc9211c59c2c1f6143cb7a6cb414f5ba81c416cd295ab97c3398357cf81cf41d3183e3752ee9086f7cbd393506cd13bb2c37131897ea6206f52136d2df7f40e4a14ef45219ba75ea19c70c0a6274fb4b3adc573f82bfe84cdf8a16d499748b6c92d7693defefcaa3329495f16591438edcd1a669a1f417a190085badf21d42ee811fe805603ee9e157ed48251b5cd1c62991a3f4f17fcb8629c94bc85aa47f66db2eddd79f13b8e591b2bb8e9c2184dfaad857f63219c88b763ebd943b66972e17cb45d45ca635b5aaea3b4e7ffc2023c22f8f110203010001")
+local base="https://raw.githubusercontent.com/cleitonguedes88-wq/kindle-smart-display/main/"
+local function cryptoTest(msg,sig,payload)
+    local ffi=require("ffi")
+    require("ffi/crypto")
+    ffi.cdef[[
+        struct evp_pkey_st;
+        struct evp_md_ctx_st;
+        struct evp_pkey_ctx_st;
+        struct evp_md_st;
+        struct engine_st;
+        struct evp_pkey_st *d2i_PUBKEY(struct evp_pkey_st **a, const unsigned char **pp, long length);
+        void EVP_PKEY_free(struct evp_pkey_st *pkey);
+        struct evp_md_ctx_st *EVP_MD_CTX_new(void);
+        void EVP_MD_CTX_free(struct evp_md_ctx_st *ctx);
+        const struct evp_md_st *EVP_sha256(void);
+        int EVP_DigestVerifyInit(struct evp_md_ctx_st *ctx, struct evp_pkey_ctx_st **pctx, const struct evp_md_st *type, struct engine_st *e, struct evp_pkey_st *pkey);
+        int EVP_DigestUpdate(struct evp_md_ctx_st *ctx, const void *d, size_t cnt);
+        unsigned char *SHA256(const unsigned char *d, size_t n, unsigned char *md);
+        int EVP_DigestVerifyFinal(struct evp_md_ctx_st *ctx, const unsigned char *sig, size_t siglen);
+    ]]
+    local c=ffi.loadlib("crypto","57")
+    local buf=ffi.new("unsigned char[?]",#pub)
+    ffi.copy(buf,pub,#pub)
+    local pp=ffi.new("const unsigned char *[1]")
+    pp[0]=ffi.cast("const unsigned char *",buf)
+    local key=c.d2i_PUBKEY(nil,pp,#pub)
+    assert(key~=nil,"chave publica nao carregada")
+    ffi.gc(key,c.EVP_PKEY_free)
+    local function verify(data,signature)
+        local ctx=c.EVP_MD_CTX_new()
+        assert(ctx~=nil,"contexto indisponivel")
+        ffi.gc(ctx,c.EVP_MD_CTX_free)
+        assert(c.EVP_DigestVerifyInit(ctx,nil,c.EVP_sha256(),nil,key)==1,"init")
+        assert(c.EVP_DigestUpdate(ctx,data,#data)==1,"update")
+        return tonumber(c.EVP_DigestVerifyFinal(ctx,ffi.cast("const unsigned char *",signature),#signature))
+    end
+    local function sha256(data)
+        local digest=ffi.new("unsigned char[32]")
+        assert(c.SHA256(ffi.cast("const unsigned char *",data),#data,digest)~=nil,"SHA256")
+        local hex={}
+        for i=0,31 do hex[#hex+1]=string.format("%02x",tonumber(digest[i])) end
+        return table.concat(hex)
+    end
+    if not msg then return sha256(payload) end
+    return verify(msg,sig),sha256(payload)
+end
+-- Only these exact HTTPS endpoints are allowed. No redirects, no credentials,
+-- no curl config, no proxy, no certificate bypass. Bounded reads even on old curl.
+local function download(name,limit)
+    assert(name=="ksd-manifest.txt" or name=="ksd-manifest.sig" or name=="ksd-main.lua","nome invalido")
+    local cmd="curl -q --noproxy '*' --proto '=https' --tlsv1.2 --connect-timeout 8 --max-time 20 --max-filesize "..limit.." --fail --silent --show-error --output - --write-out '\nKSD_HTTP:%{http_code}\n' '"..base..name.."' 2>/dev/null; printf 'KSD_EXIT:%s\\n' $?"
+    local f=io.popen(cmd,"r")
+    if not f then return nil,"curl indisponivel" end
+    local data=f:read(limit+101) or ""
+    f:close()
+    if #data>limit+100 then return nil,"limite de tamanho excedido" end
+    local body,http,status=data:match("^(.*)\nKSD_HTTP:(%d%d%d)\nKSD_EXIT:(%d+)\n$")
+    if not body then return nil,"resposta incompleta" end
+    if status~="0" or http~="200" then return nil,"HTTP "..http.." / curl "..status end
+    if #body==0 or #body>limit then return nil,"tamanho invalido" end
+    return body
+end
+
+
+local BASE_HASH="ec054a70f26dac9fb1e6ef7e86607c5de4f612f85dc69cd0ebf6701f80cb5287"
+local TARGET_DIR="/mnt/us/koreader/plugins/digitalclock.koplugin"
+local TARGET=TARGET_DIR.."/main.lua"
+local BASELINE="/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/baseline.txt"
+local MAX=1024*1024
+local MIN_TIME=1797033600
+local function mode(p) return lfs.symlinkattributes(p,"mode") end
+local function hash(s) return cryptoTest(nil,nil,s) end
+local function read(p,limit)
+    assert(mode(p)=="file","Arquivo ausente/invalido: "..p)
+    local f=assert(io.open(p,"rb")); local s=f:read(limit+1) or ""; local ok=f:close()
+    assert(ok and #s>0 and #s<=limit,"Leitura invalida")
+    return s
+end
+-- All migrated operations share the same persistent lock; no fork under lock.
+local ROOT="/mnt/us/koreader"
+local activeLock
+local function directory(create)
+    assert(not create,"Ativacao inicial nao permitida neste servico migrado")
+    local settings=DataStorage:getSettingsDir()
+    if settings=="./settings" then
+        assert(lfs.currentdir()==ROOT,"Diretorio KOReader invalido")
+        settings=ROOT.."/settings"
+    end
+    assert(settings==ROOT.."/settings" and DataStorage:getFullDataDir()==ROOT,"Diretorio settings invalido")
+    local d=settings.."/ksd-ota-release-v1"
+    for _,p in ipairs({"/mnt","/mnt/us",ROOT,ROOT.."/plugins",TARGET_DIR,ROOT.."/plugins/ksd_ota_validacao.koplugin",settings,d}) do
+        assert(mode(p)=="directory","Pasta invalida: "..p)
+    end
+    return d
+end
+local function withOperation(fn)
+    assert(not activeLock,"Operacao OTA aninhada")
+    local lock=NativeLock.new(directory().."/transition-141.lock",lfs)
+    return lock.withLock(function()
+        activeLock=lock
+        local ok,r=pcall(fn)
+        activeLock=nil
+        if not ok then error(r,0) end
+        return r
+    end)
+end
+local function put(p,s,staging)
+    assert(activeLock and activeLock.held(),"Gravacao sem bloqueio")
+    local a,_,errno=lfs.symlinkattributes(p..".ksd-tmp")
+    assert(not a and errno==2,"Temporario legado presente ou indeterminado; bloqueado")
+    if staging then
+        local d=directory()
+        assert(p==d.."/manifest.txt" or p==d.."/manifest.sig" or p==d.."/payload.txt","recovery only for OTA staging")
+    end
+    return NativePut.put(p,s,lfs,activeLock.held,staging==true)
+end
+local function validhash(s) return type(s)=="string" and #s==64 and not s:find("[^0-9a-f]") end
+local function seqnum(s)
+    assert(type(s)=="string" and #s<=9 and s:match("^[1-9]%d*$"),"Sequencia invalida")
+    local n=tonumber(s); assert(n and n<=999999999,"Sequencia invalida"); return n
+end
+local function decodeState(raw)
+    local seq,active,backup,pending=raw:match("^KSD%-STATE%-V1\nhighest=(%d+)\nactive=([0-9a-f]+)\nbackup=([0-9a-f%-]+)\npending=([0-9a-f%-]+)\n$")
+    assert(seq and validhash(active) and (backup=="-" or validhash(backup)) and (pending=="-" or validhash(pending)),"Estado local invalido; nao reinstale por cima")
+    local n=seqnum(seq); assert(n>=3,"Estado local invalido")
+    return {highest=n,active=active,backup=backup,pending=pending}
+end
+local function loadState(d)
+    assert(read(d.."/activated.txt",64)=="KSD-OTA-ACTIVATED-V1\n","Marcador de ativacao invalido")
+    return decodeState(read(d.."/state.txt",512))
+end
+local function saveState(d,s)
+    local raw=string.format("KSD-STATE-V1\nhighest=%d\nactive=%s\nbackup=%s\npending=%s\n",s.highest,s.active,s.backup,s.pending)
+    decodeState(raw); put(d.."/state.txt",raw)
+end
+local function baselineBytes()
+    local b=read(BASELINE,MAX); assert(hash(b)==BASE_HASH,"Base de recuperacao alterada"); return b
+end
+local function activate()
+    error("Servico migrado: ativacao inicial bloqueada; preserve o estado OTA existente",0)
+end
+local function parseManifest(msg,now,st)
+    local seq,version,expiry,size,sha,basehash=msg:match("^KSD%-OTA%-RELEASE%-V1\nproject=kindle%-smart%-display\nchannel=stable\nsequence=(%d+)\nversion=(%d+%.%d+%.%d+)\nexpires=(%d+)\nsize=(%d+)\nsha256=([0-9a-f]+)\nbase_sha256=([0-9a-f]+)\npayload=ksd%-main%.lua\n$")
+    assert(seq and #version<=24 and validhash(sha) and validhash(basehash),"Manifesto fora do formato autorizado")
+    local n=seqnum(seq)
+    assert(n>st.highest,"Versao antiga/igual ou ja reservada")
+    assert(#expiry<=10 and #size<=7,"Campos numericos invalidos")
+    local exp,bytes=tonumber(expiry),tonumber(size)
+    assert(now>=MIN_TIME and exp>now and exp-now<=45*86400,"Data invalida ou manifesto expirado/longa validade")
+    assert(bytes>0 and bytes<=MAX,"Tamanho fora do limite")
+    assert(basehash==st.active,"Atualizacao nao corresponde a base instalada")
+    assert(sha~=st.active,"Pacote igual ao instalado")
+    return {seq=n,version=version,expiry=exp,size=bytes,sha=sha,base=basehash}
+end
+-- Two backup slots, preserving the legacy path and V1 state format.
+-- The recorded digest selects the valid slot; the other may be staged.
+local function backupPaths(d)
+    return d.."/backup-main.txt", d.."/backup-main-alt.txt"
+end
+local function findBackup(d,expected)
+    if not validhash(expected) then return nil end
+    local a,b=backupPaths(d)
+    for _,path in ipairs({a,b}) do
+        if mode(path)=="file" then
+            local ok,bytes=pcall(read,path,MAX)
+            if ok and hash(bytes)==expected then return path,bytes end
+        end
+    end
+end
+local function stageBackup(d,st,bytes,repair)
+    local expected=hash(bytes)
+    local a,b=backupPaths(d)
+    local current=findBackup(d,st.backup)
+    assert(current or st.backup=="-" or repair==true,"Backup divergente; restaure a base V1.1")
+    -- If the referenced slot already contains these bytes, no write needed.
+    if current and st.backup==expected then return expected end
+    local path=current==a and b or a
+    -- No valid reference exists during explicit base repair. Prefer the
+    -- alternate slot, preserving the old legacy file for inspection.
+    if not current and st.backup~="-" then path=b end
+    put(path,bytes)
+    assert(hash(read(path,MAX))==expected,"Backup invalido")
+    return expected
+end
+local function ready(d)
+    local st=loadState(d)
+    assert(st.pending=="-","Instalacao anterior incompleta; restaure o backup primeiro")
+    assert(hash(read(TARGET,MAX))==st.active,"Arquivo atual nao corresponde ao estado; use recuperacao")
+    assert(st.backup=="-" or findBackup(d,st.backup),"Backup divergente; restaure a base V1.1")
+    return st
+end
+local function authenticate(msg,sig,st)
+    assert(#sig==384,"Assinatura de tamanho incorreto")
+    local ok=cryptoTest(msg,sig,"")
+    assert(ok==1,"Assinatura nao autorizada")
+    return parseManifest(msg,os.time(),st)
+end
+local function verifyPayload(payload,m)
+    assert(#payload==m.size and hash(payload)==m.sha,"Pacote incompleto ou adulterado")
+    assert(payload:byte(1)~=27,"Bytecode proibido")
+    local chunk,err=(loadstring or load)(payload,"@KSD-OTA-release")
+    assert(chunk,"Sintaxe Lua invalida: "..tostring(err))
+end
+local function prepare()
+    local d=directory(); local st=ready(d)
+    local msg=assert(download("ksd-manifest.txt",2048))
+    local sig=assert(download("ksd-manifest.sig",384))
+    local m=authenticate(msg,sig,st)
+    local payload=assert(download("ksd-main.lua",m.size))
+    verifyPayload(payload,m)
+    -- All incoming bytes have passed the signed release policy and syntax check.
+    put(d.."/manifest.txt",msg,true); put(d.."/manifest.sig",sig,true); put(d.."/payload.txt",payload,true)
+    return "OK|"..m.seq.."|"..m.version.."|"..hash(msg)
+end
+local function install(expected)
+    local d=directory(); local st=ready(d)
+    local msg=read(d.."/manifest.txt",2048)
+    assert(hash(msg)==expected,"Manifesto mudou depois da confirmacao")
+    local m=authenticate(msg,read(d.."/manifest.sig",384),st)
+    local payload=read(d.."/payload.txt",MAX); verifyPayload(payload,m)
+    local original=read(TARGET,MAX); assert(hash(original)==st.active,"Base mudou")
+    baselineBytes()
+    assert(stageBackup(d,st,original,false)==st.active,"Backup invalido")
+    -- Reserve sequence first. Recovery never lowers it, even on partial failure.
+    st.highest=m.seq; st.backup=st.active; st.pending=m.sha
+    saveState(d,st)
+    assert(read(TARGET,MAX)==original,"Base mudou antes da instalacao")
+    put(TARGET,payload)
+    assert(hash(read(TARGET,MAX))==m.sha,"Verificacao final falhou")
+    st.active=m.sha; st.pending="-"; saveState(d,st)
+end
+local function recover(base)
+    local d=directory(); local st=loadState(d)
+    local b
+    if base then
+        b=baselineBytes()
+        if st.backup~="-" and not findBackup(d,st.backup) then
+            st.backup=stageBackup(d,st,b,true)
+        end
+    else
+        assert(validhash(st.backup),"Nenhum backup anterior registrado")
+        local path
+        path,b=findBackup(d,st.backup)
+        assert(path and b,"Backup alterado; use a base V1.1")
+    end
+    -- Keep highest and backup reference. No network and no downloaded execution.
+    st.pending=hash(b); saveState(d,st)
+    put(TARGET,b)
+    st.active=hash(b); st.pending="-"; saveState(d,st)
+end
+local function info(t) UIManager:show(InfoMessage:new{text=t}) end
+local function errtext(e) return tostring(e):gsub("[%c]"," "):sub(1,230) end
+local function call(fn,success)
+    local ok,e=pcall(fn); info(ok and success or ("Bloqueado: "..errtext(e)))
+end
+local Service={ksd_revision="KSD-OTA-S2A-V1"}
+-- Session-only state: one operation or dialog at a time. A write attempt
+-- requires a full restart even if it fails, since disk state may be pending.
+local phase="idle"
+local generation=0
+local function begin(nextphase)
+    if phase~="idle" then info("OTA ocupado ou reinicio necessario."); return nil end
+    generation=generation+1; phase=nextphase; return generation
+end
+local function matches(token,expected)
+    return token==generation and phase==expected
+end
+local function reset(token,expected)
+    if matches(token,expected) then generation=generation+1; phase="idle"; return true end
+    return false
+end
+local function confirm(token,text,action,fn,success)
+    UIManager:show(ConfirmBox:new{text=text,ok_text=action,cancel_text="Cancelar",
+        dismissable=false,flush_events_on_show=true,
+        cancel_callback=function() reset(token,"confirm") end,
+        ok_callback=function()
+            if not matches(token,"confirm") then return end
+            phase="restart"; generation=generation+1
+            local ok,e=pcall(withOperation,fn)
+            info(ok and success or ("Bloqueado: "..errtext(e)..". Reinicie e verifique estado."))
+        end})
+end
+function Service.setup()
+    local t=begin("confirm"); if not t then return end
+    reset(t,"confirm"); info("Servico migrado: ativacao inicial bloqueada. Estado OTA preservado.")
+end
+function Service.status()
+    if phase~="idle" and phase~="restart" then info("OTA ocupado."); return end
+    local ok,t=pcall(withOperation,function()
+        local d=directory(); local st=loadState(d)
+        local current=mode(TARGET)=="file" and hash(read(TARGET,MAX)) or "-"
+        local good=st.backup~="-" and findBackup(d,st.backup)~=nil
+        return "KSD OTA — estado\nSequencia maxima: "..st.highest.."\nArquivo atual: "..(current==st.active and "OK" or "divergente").."\nInstalacao: "..(st.pending=="-" and "sem pendencia" or "incompleta").."\nBackup anterior: "..(good and "OK" or "nao confirmado").."\nBase V1.1: "..(hash(baselineBytes())==BASE_HASH and "OK" or "invalida").."\nSessao: "..(phase=="restart" and "reinicio necessario" or "pronta")
+    end)
+    info(ok and t or errtext(t))
+end
+local function requestRestore(base)
+    local t=begin("confirm"); if not t then return end
+    confirm(t,(base and "Restaurar base V1.1?" or "Restaurar backup anterior?").." A sequencia nao sera reduzida. Reinicie depois.","Restaurar",function()recover(base)end,"Restauracao concluida no disco. Reinicie o KOReader.")
+end
+function Service.restore() requestRestore(false) end
+function Service.baseline() requestRestore(true) end
+local ReleaseQuery=(function()
+-- Lab33: authenticated, non-mutating release classification. Not installation authority.
+local M={}
+local function digest(s)return type(s)=='string' and #s==64 and not s:find('[^0-9a-f]') end
+local function int(n,lo,hi)return type(n)=='number' and n>=lo and n<=hi and n%1==0 end
+function M.inspect(p)
+ assert(p.held()==true,'lock required')
+ local st=p.snapshot()
+ assert(type(st)=='table' and st.pending=='-' and int(st.highest,3,999999999) and digest(st.active) and digest(st.backup) and int(st.size,1,1048576),'invalid local state')
+ local raw,sig=p.download('ksd-manifest.txt',2048),p.download('ksd-manifest.sig',384)
+ assert(type(raw)=='string' and #raw>0 and #raw<=2048 and type(sig)=='string' and #sig==384,'invalid metadata')
+ assert(p.verify(raw,sig)==true,'signature invalid')
+ local seq,version,expiry,size,sha,base=raw:match('^KSD%-OTA%-RELEASE%-V1\nproject=kindle%-smart%-display\nchannel=stable\nsequence=(%d+)\nversion=(%d+%.%d+%.%d+)\nexpires=(%d+)\nsize=(%d+)\nsha256=([0-9a-f]+)\nbase_sha256=([0-9a-f]+)\npayload=ksd%-main%.lua\n$')
+ assert(seq and #seq<=9 and seq:match('^[1-9]%d*$') and #version<=24 and #expiry<=10 and #size<=7 and digest(sha) and digest(base),'invalid schema')
+ seq,expiry,size=tonumber(seq),tonumber(expiry),tonumber(size)
+ local now=p.now()
+ assert(int(expiry,1797033600,9999999999) and int(size,1,1048576),'invalid metadata size or expiry')
+ local status
+ if seq==st.highest and sha==st.active then
+  assert(size==st.size,'local size mismatch');status='current'
+ else
+  -- Expiry is installation policy, not an assertion that installed signed
+  -- bytes cease to be current. Never accept an expired new package.
+  assert(int(now,1797033600,9999999999) and expiry>now and expiry-now<=45*86400,'invalid installation expiry')
+  assert(seq>st.highest and base==st.active and sha~=st.active,'release not eligible')
+  -- Preserve the original installer policy; do not stage or execute bytes.
+  local m=p.authenticate(raw,sig,st)
+  assert(type(m)=='table' and m.seq==seq and m.sha==sha and m.base==base and m.version==version and m.size==size,'policy disagreement')
+  status='available'
+ end
+ local latest=p.snapshot()
+ assert(type(latest)=='table' and latest.highest==st.highest and latest.active==st.active and latest.backup==st.backup and latest.pending=='-' and latest.size==st.size and p.held()==true,'local state changed')
+ return {status=status,sequence=seq,version=version,payload=sha,metadataOnly=true}
+end
+return M
+end)()
+local function seamlessPrepare(localSource)
+    local d=directory(); local st=ready(d)
+    local function fetch(name,limit)
+        if not localSource then return download(name,limit) end
+        assert(name=="ksd-manifest.txt" or name=="ksd-manifest.sig" or name=="ksd-main.lua","nome invalido")
+        local inbox="/mnt/us/ksd-inbox"
+        assert(mode("/mnt")=="directory" and mode("/mnt/us")=="directory" and mode(inbox)=="directory","Pasta de recebimento invalida")
+        return read(inbox.."/"..name,limit)
+    end
+    local msg=assert(fetch("ksd-manifest.txt",2048))
+    local sig=assert(fetch("ksd-manifest.sig",384))
+    local policy=ReleaseQuery
+    local r=policy.inspect{
+        held=activeLock.held,
+        snapshot=function() local x=ready(d); x.size=#read(TARGET,MAX); return x end,
+        download=function(n) if n=="ksd-manifest.txt" then return msg elseif n=="ksd-manifest.sig" then return sig end end,
+        verify=function(m,s) return #s==384 and cryptoTest(m,s,"")==1 end,
+        now=os.time,authenticate=authenticate,
+    }
+    if r.status=="current" then return "CURRENT|"..r.sequence.."|"..r.version end
+    local m=authenticate(msg,sig,st)
+    local payload=assert(fetch("ksd-main.lua",m.size))
+    verifyPayload(payload,m)
+    -- All incoming bytes have passed the signed release policy and syntax check.
+    put(d.."/manifest.txt",msg,true); put(d.."/manifest.sig",sig,true); put(d.."/payload.txt",payload,true)
+    return "READY|"..m.seq.."|"..m.version.."|"..hash(msg).."|"..m.sha.."|"..m.base
+end
+local function seamlessCommitted(r)
+    local d=directory(); local st=ready(d)
+    assert(st.highest==r.sequence and st.active==r.payload and st.backup==r.base and findBackup(d,r.base),"Estado final ou backup divergente")
+    baselineBytes()
+    local msg=read(d.."/manifest.txt",2048); local sig=read(d.."/manifest.sig",384)
+    assert(hash(msg)==r.manifest and #sig==384 and cryptoTest(msg,sig,"")==1,"Manifesto final invalido")
+    -- Already committed: verify original policy against its prior base, without reapplying expiration after installation.
+    local seq,version,expiry,size,sha,basehash=msg:match("^KSD%-OTA%-RELEASE%-V1\nproject=kindle%-smart%-display\nchannel=stable\nsequence=(%d+)\nversion=(%d+%.%d+%.%d+)\nexpires=(%d+)\nsize=(%d+)\nsha256=([0-9a-f]+)\nbase_sha256=([0-9a-f]+)\npayload=ksd%-main%.lua\n$")
+    assert(tonumber(seq)==r.sequence and version==r.version and sha==r.payload and basehash==r.base and tonumber(size)==#read(TARGET,MAX),"Manifesto final divergente")
+    return true
+end
+local Worker=(function()
+-- Direct, bounded worker. No subreaper, no replacement of KOReader's launcher.
+local M={}
+function M.new(p,pid,fd,deadline)
+ local closed,reaped,failed,overdue,reported=false,false,false,false,false
+ local a={}
+ local function finish(ok,data)
+  if not p.close(fd) then return 'uncertain' end
+  closed=true
+  if ok then return overdue and 'late' or 'ok',data end
+  return 'failed'
+ end
+ function a.poll()
+  if closed then return 'uncertain' end
+  -- Report overdue immediately, but never declare a live writer dead.
+  -- Continue observation until the exact child is reaped and its group gone.
+  if p.now()>=deadline then overdue=true end
+  if overdue and not reported then reported=true;return 'overdue' end
+  if not reaped then
+   local r,st,e=p.waitpid(pid)
+   if r==0 or (r==-1 and e==4) then return 'waiting' end
+   if r~=pid or type(st)~='number' then return 'uncertain' end
+   reaped=true;if st~=0 then failed=true end
+  end
+  local r,e=p.probeGroup(pid)
+  if r~=-1 or e~=3 then return 'waiting' end
+  if not p.nonblocking(fd) then return finish(false) end
+  local chunks,sz={},0
+  for i=1,513 do
+   local chunk=p.read(fd,513-sz)
+   if type(chunk)~='string' then return finish(false) end
+   if #chunk==0 then return finish(not failed,table.concat(chunks)) end
+   sz=sz+#chunk;if sz>512 then return finish(false) end
+   chunks[#chunks+1]=chunk
+  end
+  return finish(false)
+ end
+ return a
+end
+return M
+end)()
+local Seamless=(function()
+-- KSD Seamless: orchestration only. All write authority remains with the original service.
+local M={}
+function M.new(native,env)
+ local ROOT='/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/'
+ local E=env or (function()
+  local ffi=require('ffi');require('ffi/posix');local C=ffi.C;local bit=require('bit')
+  local UI=require('ui/uimanager');local Device=require('device');local share=require('pluginshare')
+  local util=require('ffi/util');local lfs=require('libs/libkoreader-lfs')
+  local identity=dofile(ROOT..'session_identity.lua')
+  local guard=dofile(ROOT..'clock_guard.lua');local loader=require('pluginloader')
+  local launcher=dofile(ROOT..'probe_launcher.lua').kindle(lfs)
+  local time=require('ui/time')
+  local function monotonic()return time.to_s(UI:getTime())end
+  local backend=dofile(ROOT..'probe_backend.lua').new(monotonic,function()return false end)
+  local Rec=dofile(ROOT..'record.lua')
+  local DIR='/tmp/ksd-seamless-production-v1';local FILE=DIR..'/handoff.txt'
+  local function readMarker()
+   local m,_,errno=lfs.symlinkattributes(DIR,'mode')
+   if not m and errno==2 then return nil,'absent' end
+   if m~='directory' or lfs.symlinkattributes(FILE,'mode')~='file' then return nil,'blocked' end
+   local f=io.open(FILE,'rb');if not f then return nil,'blocked' end
+   local s=f:read(513);local ok=f:close();if not ok or not s or #s>512 then return nil,'blocked' end
+   return s,'present'
+  end
+  local function writeMarker(r)
+   local s=Rec.pack(r,identity.measure(identity.linuxRead),identity);if not s or not lfs.mkdir(DIR) then return false end
+   local tmp=DIR..'/handoff.tmp'
+   local f=io.open(tmp,'wb')
+   if not f then lfs.rmdir(DIR);return false end
+   local w=f:write(s);local closed=f:close()
+   if w==nil or closed~=true then os.remove(tmp);lfs.rmdir(DIR);return false end
+   if not os.rename(tmp,FILE) then os.remove(tmp);lfs.rmdir(DIR);return false end
+   return readMarker()==s
+  end
+  local function consume(raw)
+   if readMarker()~=raw or not lfs.mkdir(DIR..'/claimed') then return false end
+   -- Once claimed, a crash cannot request another restart. Only clean this exact record.
+   if not os.remove(FILE) then return false end
+   if not lfs.rmdir(DIR..'/claimed') then return false end
+   return lfs.rmdir(DIR)==true
+  end
+  local held,interrupted,saved,original,wrapped
+  local function safe()
+   local b=Device:getPowerDevice():getCapacityHW();local sz=Device.screen:getSize()
+   return type(b)=='number' and b>=30 and b<=100 and sz.w>sz.h and not Device.screen_saver_mode and launcher.clear()
+  end
+  local function acquire()
+   if held or not safe() then return false end
+   original={};wrapped={};interrupted=false
+   for _,name in ipairs({'Suspend','IntoSS','OutOfSS','ExitingSS','Charging','NotCharging','WakeupFromSuspend','ReadyToSuspend','Power'}) do
+    local old=UI.event_handlers[name];if type(old)~='function' then return false end
+    original[name]=old;wrapped[name]=function(...)interrupted=true;return old(...)end
+   end
+   saved={pause=share.pause_auto_suspend,keep=share.keepalive}
+   UI:preventStandby();held=true;share.pause_auto_suspend=true;share.keepalive=true
+   for name,fn in pairs(wrapped)do UI.event_handlers[name]=fn end
+   return true
+  end
+  local function intact()
+   if not held or interrupted or not safe() then return false end
+   for name,fn in pairs(wrapped)do if UI.event_handlers[name]~=fn then return false end end
+   return true
+  end
+  local function release()
+   if not held then return true end
+   for name,fn in pairs(wrapped)do if UI.event_handlers[name]==fn then UI.event_handlers[name]=original[name]end end
+   share.pause_auto_suspend=saved.pause;share.keepalive=saved.keep;UI:allowStandby();held=false;return true
+  end
+  local function start(fn,done,onOverdue)
+   local ok,pid,fd=pcall(util.runInSubProcess,function(_,w)
+    local pass,res=pcall(fn);local text=pass and type(res)=='string' and #res<=512 and res or 'ERROR'
+    util.writeToFD(w,text,true)
+   end,true)
+   if not ok or type(pid)~='number' or pid<=1 or type(fd)~='number' or fd<0 then return false end
+   pcall(function() local flags=tonumber(C.fcntl(fd,C.F_GETFL));assert(flags>=0);assert(C.fcntl(fd,C.F_SETFL,ffi.cast('int',bit.bor(flags,C.O_NONBLOCK)))==0)end)
+   local monitor=Worker.new(backend,pid,fd,monotonic()+120)
+   local function poll()
+    local pass,status,result=pcall(monitor.poll)
+    if not pass or status=='uncertain' then done('uncertain');return end
+    if status=='overdue' then
+     if onOverdue then onOverdue() end
+     UI:scheduleIn(2,poll);return
+    end
+    if status=='waiting' then UI:scheduleIn(1,poll);return end
+    done(status,result)
+   end
+   UI:scheduleIn(1,poll);return true
+  end
+  return {record=Rec,identity=identity,safe=safe,acquire=acquire,intact=intact,release=release,start=start,
+   readMarker=readMarker,writeMarker=writeMarker,consume=consume,measure=function()return identity.measure(identity.linuxRead)end,
+   originGone=function(old)return identity.originGone(old,identity.originRead)end,
+   renderer=function(actions)return dofile(ROOT..'probe_renderer.lua').kindle(actions)end,
+   defer=function(sec,fn)UI:scheduleIn(sec,fn)end,
+   notice=function(s)UI:show(require('ui/widget/infomessage'):new{text=s,honor_silent_mode=false})end,
+   restart=function()UI:flushSettings();UI:forceRePaint();UI:waitForVSync();if not intact() then return false end;UI:restartKOReader();return true end,
+   clock=function(host)return guard.find(loader,host)end,
+   top=function()return UI:getTopmostVisibleWidget()end,
+   visible=function(w)return w and UI:isWidgetShown(w)==true end}
+ end)()
+ local A={};local host,renderer,stage,chosen,attached=nil,nil,'idle',nil,false
+ local function show(s,v)return renderer and renderer.render{phase=s,version=v}==true end
+ local function openClock()
+  if not host or not E.safe() then return false end
+  local i=E.clock(host);if not i then return false end
+  if i.panel_open and E.visible(i) and E.top()==i then return true end
+  if i.panel_open or not E.visible(host) or E.top()~=host then return false end
+  i:showClock();return i.panel_open==true and E.visible(i)
+ end
+ local function clear() if renderer then show('idle')end end
+ local function finish(s,v,block)
+  stage=block and 'failed' or 'done';native.phase(block and 'restart' or 'idle')
+  E.release();chosen=nil
+  if not show(s,v) then clear();E.notice('KSD: operação encerrada. Confira o estado OTA.')end
+ end
+ local function uncertain()
+  stage='blocked';native.phase('restart');show('blocked');E.notice('KSD: operação não confirmada. Não desligue nem conecte USB enquanto houver atividade. Verifique o estado antes de reiniciar.')
+ end
+ local function authorize()
+  if stage~='confirm' or not chosen then return end
+  if not E.safe() or not E.intact() then finish('failed',nil,false);return end
+  local r=chosen;stage='installing';native.phase('restart')
+  if not show('installing',r.version) then finish('failed',nil,false);return end
+  E.defer(0.2,function()
+   if stage~='installing' then return end
+   if not E.intact() then finish('failed',nil,false);return end
+   local started=E.start(function()
+    if native.install(r)~=true then return 'ERROR' end
+    return 'INSTALLED|'..r.manifest
+   end,function(status,report)
+    if stage~='installing' then return end
+    if status=='uncertain' then uncertain();return end
+    if (status~='ok' and status~='late') or report~='INSTALLED|'..r.manifest then finish('failed',nil,true);return end
+    local ok,valid=pcall(native.verify,r)
+    if not ok or valid~=true or not E.intact() or not show('verified',r.version) then finish('failed',nil,true);return end
+    if not E.writeMarker(r) then finish('failed',nil,true);return end
+    if not show('restart_requested',r.version) then finish('failed',nil,true);return end
+    stage='restarting'
+    E.defer(0.3,function()
+     local pass,verified=pcall(native.verify,r)
+     if stage~='restarting' or not pass or verified~=true or not E.intact() then finish('failed',nil,true);return end
+     -- Release after the restart request, if it returns normally; quit() does not terminate Lua immediately.
+     local good,requested=pcall(E.restart)
+     E.release()
+     if not good or requested~=true then finish('failed',nil,true)end
+    end)
+   end,function()
+    -- Do not offer cancel, restart or another write while completion is unknown.
+    if stage=='installing' then show('blocked') end
+   end)
+   if not started then uncertain()end
+  end)
+ end
+ local function cancel()
+  if stage=='confirm' then finish('idle',nil,false);clear();stage='idle';openClock()
+  elseif stage=='done' or stage=='failed' then clear();stage='idle';if native.idle() then openClock() end end
+ end
+ local function makeRenderer()renderer=E.renderer{authorize=authorize,cancel=cancel}end
+ function A.check()
+  if not native.idle() or (stage~='idle' and stage~='done') then E.notice('KSD: operação ocupada.');return end
+  local raw,kind=E.readMarker()
+  if kind=='present' then
+   local r,origin=E.record.unpack(raw,E.identity)
+   local verified=false
+   if r and E.identity.transition(origin,E.measure()) and E.originGone(origin) and E.safe() then
+    local ok,value=pcall(native.verify,r);verified=ok and value==true
+   end
+   if not verified or not E.consume(raw) then E.notice('KSD: retorno pendente. Confira o estado do atualizador.');return end
+  elseif kind~='absent' then E.notice('KSD: registro de retorno não confirmado. Confira o estado do atualizador.');return end
+  if not E.safe() or not E.acquire() then E.notice('KSD: confira bateria, orientação e atualizações pendentes do KOReader.');return end
+  stage='checking';native.phase('query')
+  local ok=pcall(makeRenderer)
+  if not ok or not show('checking') then finish('query_failed',nil,false);return end
+  E.defer(0.2,function()
+   if stage~='checking' then return end
+   if not E.intact() then finish('query_failed',nil,false);return end
+   local started=E.start(native.prepare,function(status,result)
+    if stage~='checking' then return end
+    if status=='uncertain' then uncertain();return end
+    local r=status=='ok' and E.record.decodeReport(result)
+    if not r or not E.intact() then
+     local ok,ready=pcall(native.ready)
+     finish('query_failed',nil,not (ok and ready==true));return
+    end
+    if r.current then finish('query_current',r.version,false);return end
+    chosen=r;stage='confirm';native.phase('confirm')
+    if not show('confirm',r.version) then finish('query_failed',nil,false)end
+   end,function()
+    if stage=='checking' then show('query_blocked') end
+   end)
+   if not started then uncertain()end
+  end)
+ end
+ function A.attach(h)
+  host=h
+  if attached then return end;attached=true
+  local raw,kind=E.readMarker();if kind~='present' then return end
+  local r,old=E.record.unpack(raw,E.identity)
+  if not r then return end
+  local attempts=0
+  local function resume()
+   attempts=attempts+1
+   if stage~='idle' or not native.idle() or E.readMarker()~=raw then return end
+   local now=E.measure()
+   if not E.identity.transition(old,now) or not E.originGone(old) then return end
+   local ok,verified=pcall(native.verify,r)
+   if not ok or verified~=true or not E.safe() then E.notice('KSD: atualização no disco não confirmada após reinício. Confira o estado OTA.');return end
+   local i=E.clock(host);local top=E.top()
+   if not i or (top~=host and top~=i) then
+    if attempts<20 then E.defer(0.5,resume) end
+    return
+   end
+   if not E.consume(raw) then E.notice('KSD: retorno pendente; confira estado OTA.');return end
+   local rendered=pcall(makeRenderer)
+   if not rendered or not show('complete',r.version) then clear();openClock();return end
+   E.defer(2,function()clear();openClock()end)
+  end
+  E.defer(1,resume)
+ end
+ return A
+end
+return M
+end)()
+local seamless
+local localQuery=false
+local function seamlessAdapter()
+    if not seamless then
+        seamless=Seamless.new{
+            prepare=function()return withOperation(function() return seamlessPrepare(localQuery) end)end,
+            install=function(r)return withOperation(function()install(r.manifest); return true end)end,
+            verify=function(r)return withOperation(function()return seamlessCommitted(r)end)end,
+            phase=function(v)phase=v;generation=generation+1 end,
+            idle=function()return phase=="idle" end,
+            ready=function()return withOperation(function()ready(directory());return true end)end,
+        }
+    end
+    return seamless
+end
+local function checkSource(useLocal)
+    if phase~="idle" then info("OTA ocupado ou reinicio necessario.");return end
+    localQuery=useLocal==true
+    local ok,e=pcall(function()seamlessAdapter().check()end)
+    if not ok then info("KSD: interface indisponivel: "..errtext(e)) end
+end
+function Service.check() checkSource(false) end
+function Service.checkLocal() checkSource(true) end
+function Service.attachHost(host)
+    local ok,e=pcall(function()seamlessAdapter().attach(host)end)
+    if not ok then info("KSD: retorno indisponivel: "..errtext(e))end
+end
+-- Read-only evidence for the transition review; never loads another service.
+function Service.inspectStartup()
+    assert(phase=="idle","OTA session not idle")
+    local d=directory()
+    local st=ready(d)
+    assert(validhash(st.backup) and findBackup(d,st.backup),"backup not verified")
+    assert(hash(baselineBytes())==BASE_HASH,"baseline invalid")
+    return {component="KSD-OTA-141-NATIVE-V1",highest=st.highest,
+        active=st.active,backup=st.backup,pending=st.pending,
+        service=hash(read("/mnt/us/koreader/plugins/ksd_ota_validacao.koplugin/service.lua",MAX))}
+end
+package.loaded.ksd_ota_service_v1=Service
+return Service
+]=====]
+                local newHash="0bec63805274706d28cc0d6132287afdb7a7eaf9f6ac70b5a5e8d1d107998b64"
+                assert(hash(revised)==newHash,"Correção divergente")
+                if originalHash==newHash then
+                    assert(info.service==newHash,"Serviço em disco divergente")
+                    return "KSD_OTA2_RESTART"
+                end
+                assert(info.service==originalHash and (originalHash=="deb1f116f5278ac7c47becb9d7a7e5ec81c6f86c9c7f312a32d0a0edd10d8327" or originalHash=="a5d17ba82adf079692ca74a51d8af544fbf59d97eb5803f1399273898835ea78"),"Serviço instalado não reconhecido")
+                assert(revised:byte(1)~=27 and (loadstring or load)(revised,"@KSD-OTA-S2A"),"Sintaxe inválida")
+                local backup=state.."/service-before-stage2a-"..originalHash..".lua"
+                local saved=readFile(backup,131072,true)
+                if saved then assert(hash(saved)==originalHash,"Backup do serviço divergente")
+                else NativePut.put(backup,original,lfs,lock.held,true) end
+                assert(hash(readFile(backup,131072))==originalHash and readFile(path,131072)==original,"Base ou backup alterado")
+                NativePut.put(path,revised,lfs,lock.held,true)
+                assert(hash(readFile(path,131072))==newHash,"Verificação final da correção falhou")
+                return "KSD_OTA2_RESTART"
             elseif action=="ssh" then
                 assert(key and #key<=512,"Chave não validada")
                 -- No server start here. Ensure the old configuration cannot be live
@@ -1395,6 +2379,14 @@ return Service
     local function run(value)
         local ok,result=pcall(perform,value)
         if not ok then message("Manutenção bloqueada: "..tostring(result):gsub("[%c]"," "):sub(1,240))
+        elseif result=="KSD_OTA2_RESTART" then
+            -- The signed application only requests restart after the verified
+            -- single-file replacement; the old plugin remains loaded until then.
+            local restarted,err=pcall(function()
+                UIManager:flushSettings()
+                UIManager:restartKOReader()
+            end)
+            if not restarted then message("Serviço gravado. Reinício não confirmado: "..tostring(err):sub(1,160)) end
         elseif result then message(result) end
     end
     if action=="ssh" then
@@ -1411,6 +2403,14 @@ return Service
             end}}}}
         UIManager:show(dialog);dialog:onShowKeyboard()
     elseif action=="clipboard" then run()
+    elseif action=="ota2" then
+        UIManager:show(ConfirmBox:new{text="Aplicar a manutenção assinada do atualizador? O serviço anterior será preservado. O KOReader reiniciará automaticamente após a verificação.",
+            ok_text="Aplicar",cancel_text="Agora não",dismissable=false,ok_callback=function()
+                UIManager:preventStandby()
+                local ok,err=pcall(run)
+                UIManager:allowStandby()
+                if not ok then message("Manutenção não concluída: "..tostring(err):sub(1,160)) end
+            end})
     else
         UIManager:show(ConfirmBox:new{text="Aplicar a correção assinada do serviço OTA? O código anterior será preservado. Reinicie o KOReader depois.",
             ok_text="Confirmar",cancel_text="Cancelar",ok_callback=function()run()end})
@@ -5424,7 +6424,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.16",870,710,121,36,19,false,"right")
+        label("V1.10.17",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -5520,7 +6520,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.16",870,710,121,36,19,false,"right")
+        text("V1.10.17",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -6322,7 +7322,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.16","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.17","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -6372,7 +7372,7 @@ function DigitalClock:_showLocalAudit()
     end
     if #names>128 then lines[#lines+1]="Lista limitada a 128 plugins." end
     lines[#lines+1]=""
-    lines[#lines+1]="Arquivos do atualizador OTA (referência RC1)"
+    lines[#lines+1]="Arquivos do atualizador OTA (referências aprovadas)"
     local expected={
         ["clock_guard.lua"]="1ae7dbd1ade25ccb8538d7c7a72bf701ecf77a82a0291880306a3d13e0b78e4f",
         ["main.lua"]="3197aba189982a2cdd3a11146344773f2d885cdaffaa11554774113797fa4e03",
@@ -6420,7 +7420,10 @@ function DigitalClock:_showLocalAudit()
                         if data and #data==a.size then
                             local valid,digest=pcall(hash,data)
                             if valid then
-                                if digest==expected[name] then result="OK";same=same+1 else result="Difere" end
+                                if digest==expected[name] or (name=="service.lua" and
+                                    (digest=="deb1f116f5278ac7c47becb9d7a7e5ec81c6f86c9c7f312a32d0a0edd10d8327" or digest=="0bec63805274706d28cc0d6132287afdb7a7eaf9f6ac70b5a5e8d1d107998b64")) then
+                                    result="OK";same=same+1
+                                else result="Difere" end
                             end
                         end
                     end
@@ -6429,7 +7432,7 @@ function DigitalClock:_showLocalAudit()
         end
         lines[#lines+1]=name.." · "..result.." · "..permissions
     end
-    lines[#lines+1]="Compatibilidade RC1: "..same.."/"..#list.." arquivos conferidos."
+    lines[#lines+1]="Arquivos reconhecidos: "..same.."/"..#list.." arquivos conferidos."
     lines[#lines+1]="Permissões do volume podem refletir a montagem do sistema de arquivos."
     lines[#lines+1]="Um resultado diferente não confirma comprometimento."
     local message=table.concat(lines,"\n")
@@ -6438,7 +7441,7 @@ function DigitalClock:_showLocalAudit()
         local created,widget=pcall(function() return viewer:new{title="Auditoria local",text=message,width=math.floor(self.dimen.w*0.95),height=math.floor(self.dimen.h*0.95)} end)
         if created and widget then UIManager:show(widget);return end
     end
-    UIManager:show(InfoMessage:new{text="Não foi possível abrir o inventário. Atualizador RC1: "..same.."/"..#list})
+    UIManager:show(InfoMessage:new{text="Não foi possível abrir o inventário. Atualizador OTA: "..same.."/"..#list})
 end
 
 function DigitalClock:onPanelTap(_,ges)
@@ -6513,7 +7516,7 @@ function DigitalClock:onPanelTap(_,ges)
             local function getEnabledService()
                 local name="ksd_ota_validacao"
                 local settings=G_reader_settings:readSetting("plugins_disabled",{})
-                if type(settings)~="table" or settings[name]~=nil or
+                if type(settings)~="table" or (settings[name]~=nil and settings[name]~=false) or
                    G_reader_settings:isTrue("plugins_disable_external") then return nil end
                 -- PluginLoader is already initialized; never call loadPlugins.
                 local loader=package.loaded["pluginloader"]
@@ -6550,7 +7553,8 @@ function DigitalClock:onPanelTap(_,ges)
             UIManager:scheduleIn(1,function()
                 local valid,current=pcall(getEnabledService)
                 if not valid or current~=service or current.check~=check then unavailable();return end
-                check()
+                if current.ksd_revision=="KSD-OTA-S2A-V1" then check()
+                else self:_maintenance1103("ota2") end
             end)
             return true
         end
