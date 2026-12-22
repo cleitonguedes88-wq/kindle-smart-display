@@ -18,6 +18,12 @@ Aprovadas pelo proprietário em 21/12/2026. Este arquivo é a referência operac
 - Preserve identidade visual aprovada: monocromática, minimalista, leve, alinhada, com hierarquia tipográfica e respeito às limitações da tela e-ink. Não altere telas aprovadas ou temas não envolvidos sem autorização.
 - Faça prévias quando a alteração for visual; aguarde aprovação do proprietário antes de implementá-las. Separe correções de comportamento das alterações visuais quando isso facilitar testes e diagnóstico.
 
+## Temas de datas festivas — regra permanente
+
+- Sempre que o proprietário solicitar um tema para data comemorativa, após aprovar a prévia, registrar seu evento no calendário local do KSD (SEASONAL_THEMES), junto ao tema assinado. Ativar na véspera inteira e no dia comemorativo, voltar ao tema habitual à meia-noite do dia seguinte. Datas fixas recorrentes por ano; datas móveis por resolvedor local confiável, eventos únicos com ano explícito.
+- Natalino: 24–25/12, retorno 26/12. Réveillon: 31/12–01/01, retorno 02/01. Guardar a preferência habitual Clássico/Editorial separadamente, sem persistir temas automáticos como padrão. A prévia manual de um tema festivo vale somente no dia local corrente; uma escolha manual normal durante a festa pode interrompê-la nesse dia, voltando a valer o calendário na próxima mudança de data ou reinício.
+- O calendário funciona sem internet após a instalação pelo OTA e reutiliza atualização de data/minuto e retomada, sem temporizador adicional, sem busca OTA automática, sem interferir em outras funções. Testar virada de mês/ano, reinício, retorno da suspensão, restauração de preferência, cada data e efeito fantasma dos enfeites. Manter assinatura protegida e aprovação do proprietário a cada novos temas.
+ 
 ## Atualizações: OTA como regra, não exceção
 
 Toda atualização, experimental ou final, deve usar o OTA convencional prioritariamente, sem USB. **Não pedir ao proprietário para baixar ZIP, abrir PowerShell, executar MSYS2, assinar manualmente ou transferir por WinSCP quando a automação estiver operacional.**
