@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.15 (base V1.10.14; festive themes and local birthday calendar).
+-- Kindle Smart Display — V1.10.16 (base V1.10.15; Christmas eve exception).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -1561,7 +1561,7 @@ local SEASONAL_THEMES={
     {id="children",month=10,day=12},
     {id="halloween",month=10,day=31},
     {id="motherb",birthday=true},
-    {id="natalino",month=12,day=25},
+    {id="natalino",month=12,day=25,eve=true},
 }
 local function validBirthday(value)
     if type(value)~="table" then return nil end
@@ -1600,17 +1600,20 @@ local function normalTheme(id)
 end
 local function seasonalThemeForDate(now,birthdays)
     now=now or os.date("*t")
-    local tomorrow=nextCivil(now,1)
-    -- Family dates outrank public dates, including their eve; otherwise the
-    -- event day outranks the eve. Stable registry order resolves other ties.
+    -- Family dates outrank public events on the same day; only Christmas has an eve.
     for _,family in ipairs({true,false}) do
-        for _,d in ipairs({now,tomorrow}) do
-            for _,event in ipairs(SEASONAL_THEMES) do
-                if (event.birthday==true)==family then
-                    local m,day=eventDate(event,d.year,birthdays)
-                    if m==d.month and day==d.day then return event.id end
-                end
+        for _,event in ipairs(SEASONAL_THEMES) do
+            if (event.birthday==true)==family then
+                local m,day=eventDate(event,now.year,birthdays)
+                if m==now.month and day==now.day then return event.id end
             end
+        end
+    end
+    local tomorrow=nextCivil(now,1)
+    for _,event in ipairs(SEASONAL_THEMES) do
+        if event.eve then
+            local m,day=eventDate(event,tomorrow.year,birthdays)
+            if m==tomorrow.month and day==tomorrow.day then return event.id end
         end
     end
 end
@@ -1621,12 +1624,13 @@ local function festiveDateLabel(event,now,birthdays)
     if m<now.month or m==now.month and d<now.day then
         y=y+1;m,d=eventDate(event,y,birthdays)
     end
-    local eve=nextCivil({year=y,month=m,day=d},-1)
-    if eve.month==m then
-        local months={"janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"}
-        return eve.day.." e "..d.." de",months[m],event.date and tostring(y).." · data móvel" or nil
+    local months={"janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"}
+    if event.eve then
+        local eve=nextCivil({year=y,month=m,day=d},-1)
+        if eve.month==m then return eve.day.." e "..d.." de",months[m],nil end
+        return string.format("%02d/%02d e %02d/%02d",eve.day,eve.month,d,m),"",nil
     end
-    return string.format("%02d/%02d e %02d/%02d",eve.day,eve.month,d,m),"",nil
+    return d.." de",months[m],event.date and tostring(y).." · data móvel" or nil
 end
 local function civilDateKey(now)
     return now.year*10000+now.month*100+now.day
@@ -5420,7 +5424,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.15",870,710,121,36,19,false,"right")
+        label("V1.10.16",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -5516,7 +5520,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.15",870,710,121,36,19,false,"right")
+        text("V1.10.16",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -6318,7 +6322,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.15","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.16","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
