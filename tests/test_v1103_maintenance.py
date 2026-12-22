@@ -106,8 +106,9 @@ reset();node(p,"file","old");node(temp,"file","abandoned");failRename=true
 assert(not pcall(put,true));assert(fs[p].data=="old" and fs[temp].data=="abandoned")
 print("OK native staging: quarantine preserves bytes, no overwrite, unsafe temp, lock, fsync and rename failure")
 '''
+runner=next(shutil.which(x) for x in ('luajit','texlua','lua') if shutil.which(x))
 with tempfile.TemporaryDirectory() as t:
     for name,code in [('pair',pair_test),('native',native_test)]:
         p=Path(t)/f'{name}.lua';p.write_text(code)
-        subprocess.run([shutil.which('texlua'),str(p)],check=True)
+        subprocess.run([runner,str(p)],check=True,timeout=15)
 print("OK preserved authentication, state, recovery and installation functions; embedded service exact")
