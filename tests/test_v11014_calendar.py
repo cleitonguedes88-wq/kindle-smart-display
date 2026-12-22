@@ -49,7 +49,7 @@ assert(d:_savePreferences() and store_data.preferences.theme=="editorial" and st
 d=new();assert(d.preview.theme=="natalino" and d.normal_theme=="editorial") -- restart in the window
 at(d,2026,12,26,"editorial",0,0,0)
 at(d,2026,12,30,"editorial",23,59,59)
-at(d,2026,12,31,"reveillon",0,0,0)
+at(d,2026,12,31,"editorial",0,0,0)
 at(d,2027,1,1,"reveillon",23,59,59)
 at(d,2027,1,2,"editorial",0,0,0)
 -- Also test year recurrence and direct resume/date jumps.
@@ -74,7 +74,8 @@ set(2028,12,26);d:_syncSeasonalTheme();assert(d.preview.theme=="classic")
 d=new({theme="natalino"});assert(d.normal_theme=="classic" and d.preview.theme=="classic")
 d=new({theme="invalid"});assert(d.preview.theme=="classic")
 assert(not d:_selectTheme("invalid"))
-set(2028,12,31);d=new({theme="classic"});assert(d.preview.theme=="reveillon")
+set(2028,12,31);d=new({theme="classic"});assert(d.preview.theme=="classic")
+set(2029,1,1);d:_syncSeasonalTheme();assert(d.preview.theme=="reveillon")
 print("OK: annual recurrence, civil day boundaries, year rollover, leap day, missed dates, reboot, temporary override, persistence, migration")
 ''']
 for needle in ['self:_syncSeasonalTheme(nil,true)','local seasonal_changed=self:_syncSeasonalTheme()','if self:_syncSeasonalTheme() then self:_panelRedraw(true)','self.autoRefreshTime()\n        self.autoRefreshDate()']:
