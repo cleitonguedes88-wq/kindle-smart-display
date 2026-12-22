@@ -75,13 +75,13 @@ end=src.index('local function civilDateKey',start)
 calendar=src[start:end]+r'''
 local function d(y,m,day) return {year=y,month=m,day=day} end
 local sample={brother={month=3,day=8},fatherb={month=5,day=1},self={month=2,day=29},motherb={month=10,day=31}}
-assert(seasonalThemeForDate(d(2027,3,7),sample)=="brother")
+assert(seasonalThemeForDate(d(2027,3,7),sample)==nil)
 assert(seasonalThemeForDate(d(2027,3,8),sample)=="brother")
-assert(seasonalThemeForDate(d(2027,10,30),sample)=="motherb")
+assert(seasonalThemeForDate(d(2027,10,30),sample)==nil)
 assert(seasonalThemeForDate(d(2027,10,31),sample)=="motherb")
 assert(seasonalThemeForDate(d(2027,11,1),sample)==nil)
 assert(seasonalThemeForDate(d(2027,10,31),{})=="halloween")
-assert(seasonalThemeForDate(d(2027,2,27),sample)=="self")
+assert(seasonalThemeForDate(d(2027,2,27),sample)==nil)
 assert(seasonalThemeForDate(d(2028,2,29),sample)=="self")
 assert(parseBirthday("29/02").day==29 and parseBirthday("31/04")==nil)
 assert(parseBirthday("22/13")==nil and parseBirthday("12/02/2000")==nil)
@@ -102,10 +102,15 @@ for y=2027,2050 do
             local m,day=eventDate(event,y,{})
             local dt=d(y,m,day)
             assert(seasonalThemeForDate(dt,{})==event.id)
-            -- Check eve unless it coincides with another event's day.
             local eve=nextCivil(dt,-1)
-            assert(seasonalThemeForDate(eve,{})~=nil)
-            assert(festiveDateLabel(event,eve,{})~=nil)
+            local tomorrow=nextCivil(dt,1)
+            local label=festiveDateLabel(event,eve,{})
+            if event.id=="natalino" then
+                assert(seasonalThemeForDate(eve,{})==event.id and label=="24 e 25 de")
+            else
+                assert(seasonalThemeForDate(eve,{})~=event.id and label==day.." de")
+            end
+            assert(seasonalThemeForDate(tomorrow,{})~=event.id)
         end
     end
 end
