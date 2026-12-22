@@ -1,6 +1,6 @@
 # Registro de continuidade — Kindle Smart Display
 
-**Atualizado em:** 21/12/2026, horário de Brasília.  
+**Atualizado em:** 22/12/2026, horário de Brasília.  
 **Diretrizes operacionais:** [AGENTS.md](AGENTS.md).
 
 Este registro não substitui a verificação da versão instalada no Kindle e do manifesto atual no GitHub. Atualizar após cada aprovação, instalação, falha relevante ou mudança de escopo.
@@ -25,7 +25,8 @@ Este registro não substitui a verificação da versão instalada no Kindle e do
 | V1.10.9 | 43 | Terceira prévia aprovada pelo proprietário; assinatura remota protegida concluída, 6/6 verificações, PR #71 integrado. Manifesto, payload e assinatura OTA conferidos em main. Proprietário informou conclusão da instalação e autorizou seguir à próxima tela; não foi apresentada fotografia ou confirmação isolada da seta/intervalo. |
 | V1.10.10 | 44 | Prévia aprovada, assinatura RSA remota e verificação local concluídas; PR #75 integrado com 6/6 checks. Manifesto, assinatura e payload em main conferidos. Instalação e validação física confirmadas pelo proprietário em 21/12/2026 ("Esta certo"). |
 | V1.10.11 | 45 | Quarta prévia aprovada; assinatura protegida concluída e conferida; PR #83 integrado com 6/6 verificações. Proprietário informou conclusão e solicitou próxima janela; sem verificação independente dos testes físicos individuais. |
-| V1.10.12 | 46 | Três prévias aprovadas; assinatura RSA remota conferida, PR #86 integrado com 6/6 verificações. Disponível via OTA; instalação e testes físicos pendentes. |
+| V1.10.12 | 46 | Três prévias aprovadas; assinatura RSA remota conferida, PR #86 integrado com 6/6 verificações. Proprietário aprovou a janela após instalação ("Perfeito, deu uma olhada aqui e esta aprovado"); sem medição independente dos testes físicos individuais. |
+| V1.10.13 | 47 | Tema opcional Natalino, segunda prévia aprovada; assinatura remota conferida e PR #89 integrado com 6/6 verificações. Publicada pelo OTA em 22/12/2026; instalação e verificação física pendentes. |
 
 - Base OTA V1.10.4: SHA-256 `aa184f92a9fd28ae8da300cc57ce4b889c669c0faf0c76d917e77c9e1cb46eac`.
 - Candidato V1.10.5: commit `b4a3703b1f84aaccbd8f11af0b790719f859aa8e`; SHA-256 `a140fdb786dc6634543bcc0dcfdec9e390ec94969eef1893bc67dbf44c46e0e3`.
@@ -100,6 +101,14 @@ Testes locais: sintaxe, geometria/legibilidade e navegação em quatro resoluç�
 
 **Publicação V1.10.12:** proprietário aprovou a prévia e a assinatura protegida no GitHub ("Pronto"). Candidato `58b9cdf804ef54d772545f6651614f7377c7e5a0`, SHA-256 `d1ae14c35a8f8ac250b465a823083d178c91140cef005d5552acd6e38e36b7aa`, tamanho 316335 bytes, sequência OTA 46, base V1.10.11. [Solicitação #85](https://github.com/cleitonguedes88-wq/kindle-smart-display/issues/85), [assinatura protegida](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50930820058) concluída. RSA-3072 verificada localmente com a chave pública anterior (Verified OK); manifesto, sequência, base, hash e tamanho conferidos. [PR #86](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/86) integrado após [6/6 checks](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/50931743759); commit main `9f54533b6e6c891a3a2587bd2e9a591cc0f5e440`. Blobs de payload, manifesto, assinatura e chave pública em main conferidos com branch assinada. Disponível pelo OTA convencional. Aguardar instalação física e validação do proprietário; conferir navegação, contraste, ajustes e retorno.
 
+## Tema Natalino — V1.10.13
+
+Em 22/12/2026 o proprietário solicitou versões natalinas para o relógio e, após a segunda proposta, pediu pisca-piscas, gorro de Papai Noel e elementos natalinos. Autorizou a animação com alternância a cada 2 segundos. A V1.10.13 acrescenta Natalino como terceiro tema opcional; não substitui Clássico nem Editorial. Enfeites monocromáticos e dígitos do relógio preservam a legibilidade. As demais telas usam a identidade Clássica quando Natalino estiver ativo; os temas existentes não foram redesenhados. O seletor de temas permite alternar para Natalino. Sem alteração no fluxo de atualização, controles de iluminação, previsão, dispositivos ou preferências, salvo seleção do novo tema e versão exibida.
+
+Animação: duas fases alternadas por temporizador UIManager de 2 s, com duas faixas BB8 em cache e invalidação física regional no topo (grade de referência y=0..108); o painter pode executar a pintura completa do widget, porém o pedido de refresh é regional. Temporizador suspenso ao sair da tela pertinente, suspender ou fechar; não alterna durante modal. Cache liberado com os demais recursos do renderer. Testes locais em quatro resoluções, geometria, fases, regiões, ciclo de vida, temas, navegação, sintaxe e regressões: 19 suítes aprovadas, 15 falhas em testes históricos também observadas na V1.10.12, sem regressão nova identificada. Essas falhas históricas continuam pendentes; não confundir testes locais com as verificações obrigatórias do GitHub. Cadência real, ghosting, contraste e retorno à configuração anterior precisam de validação no Kindle.
+
+Publicação protegida: candidato `9e94ad599b0b9d598317c41f819045ceb3a80255`, SHA-256 `de32a725ec3881376c6023ff5fa5840a13857dfa9206a4e4407a679689e60aaf`, tamanho 351475 bytes, sequência 47, base V1.10.12 SHA-256 `d1ae14c35a8f8ac250b465a823083d178c91140cef005d5552acd6e38e36b7aa`. [Solicitação #88](https://github.com/cleitonguedes88-wq/kindle-smart-display/issues/88), [assinatura protegida](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/51081271728) aprovada pelo proprietário e concluída. RSA verificada localmente com a chave pública anterior (Verified OK). [PR #89](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/89) integrado após [6/6 verificações](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/51081928300), commit main `1cba9b4524d3121a8cde7247ad2bc6cfb842f547`. Blobs de manifesto, assinatura, payload e chave pública em main conferidos. Blob do payload `22c848619b74de40c1fcf75b250a4867734ff14e`.
+
 ## Ordem das próximas etapas
 
 1. Concluído: proprietário aprovou a assinatura remota da V1.10.5 no GitHub.
@@ -110,8 +119,9 @@ Testes locais: sintaxe, geometria/legibilidade e navegação em quatro resoluç�
 6. Concluído para continuidade: Clima do dia (Clássico), V1.10.9 publicada, assinatura verificada e proprietário autorizou seguir; sem evidência independente dos testes físicos individuais.
 7. Concluído: Clima semanal (Clássico), V1.10.10 publicada via OTA e aprovada pelo proprietário no Kindle.
 8. Concluído para continuidade: Dispositivos (Clássico), V1.10.11 publicada; proprietário informou conclusão e solicitou refinamento das Configurações.
-9. Em andamento: Configurações (Clássico), V1.10.12 publicada via OTA após aprovação da prévia. Aguardar instalação e validação física; refinar Temas separadamente se solicitado.
-10. Somente depois do refinamento das telas existentes avançar nas novas funcionalidades, mediante decisão do proprietário.
+9. Concluído: Configurações (Clássico), V1.10.12 publicada via OTA e janela aprovada pelo proprietário.
+10. Refinamento Clássico concluído para continuidade; avançar somente com autorização do proprietário.
+11. Em andamento: tema Natalino opcional, V1.10.13 publicada via OTA. Aguardar teste físico de ativação, cadência dos enfeites, legibilidade, efeito fantasma e retorno aos temas existentes.
 
 ## Registro de decisões (21/12/2026)
 
@@ -133,3 +143,5 @@ Testes locais: sintaxe, geometria/legibilidade e navegação em quatro resoluç�
 - Dispositivos: proprietário solicitou cadastro/edição e verificação de estado em submenu; quarta prévia com engrenagem centralizada aprovada pelo proprietário e publicada na V1.10.11. Proprietário informou conclusão e autorizou continuidade, sem evidência independente de cada teste físico.
 
 - Painel oculto: proprietário solicitou visual mais limpo e preferências secundárias em submenus. Três prévias aprovadas, V1.10.12 publicada via OTA, validação física pendente. Não criar funcionalidades novas antes de concluir o refinamento Clássico.
+
+- 22/12/2026: Configurações Clássicas V1.10.12 aprovadas fisicamente pelo proprietário; tema Natalino opcional solicitado com pisca-piscas a cada 2 s, V1.10.13 publicada pelo OTA protegido. Não mudar temas/telas aprovados; validar animação no hardware real.
