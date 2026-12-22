@@ -53,7 +53,7 @@ Fluxo normal já estabelecido:
 - Preservar assinatura RSA-3072, SHA-256, verificação de base, sequência anti-downgrade, expiração, gravação segura, bloqueio simultâneo, backup de recuperação e validações existentes.
 - Proteger chaves privadas, senhas e credenciais; nunca colocá-las no código, commits, manifesto, issue, logs ou conversa. Não alterar secrets, regras de proteção ou workflow de assinatura sem autorização explícita.
 - Preservar controle Magic Home na rede local e validação de IP/MAC/modelo. Dispositivos indisponíveis não devem bloquear outros dispositivos em ações coletivas de ligar/desligar; confirmar estados efetivamente lidos e não reenviar automaticamente.
-- Testar sintaxe Lua, regressões relevantes e checks requeridos. Comparar falhas com a base, relatar testes falhos/preexistentes e não alegar que todos passaram quando isso não ocorreu.
+- Testar sintaxe Lua e executar toda a bateria `python3 tests/run_ksd_suite.py --require-luajit` (CI). Os testes históricos devem usar referências fixas de versões assinadas, enquanto os testes ativos devem sempre executar `ksd-main.lua` atual; nunca trocar o alvo atual por histórico para ocultar regressão. Manter os checks obrigatórios e não ignorar testes falhos, inclusive em modificações de tema. Testar referências novas com as mudanças visuais/comportamentais aprovadas. Comparar falhas com a base, relatar testes falhos/preexistentes e não alegar que todos passaram quando isso não ocorreu.
 - Evitar bloqueio da interface, conexões não encerradas e repinturas desnecessárias na tela e-ink. Priorizar testes com dispositivos indisponíveis, mudanças de rede e cancelamento.
 - Atualização não é considerada estável até a validação física do proprietário. Manter versões e testes rastreáveis.
 

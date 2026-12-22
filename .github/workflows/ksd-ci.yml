@@ -482,6 +482,10 @@ jobs:
           PY
 
 
+      - name: Executar bateria completa KSD (atual e historica)
+        run: python3 tests/run_ksd_suite.py --require-luajit
+
+
 
   validacao-final:
     name: Validacao final KSD
