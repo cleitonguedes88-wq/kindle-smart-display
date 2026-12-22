@@ -159,3 +159,10 @@ Publicação: candidato `d48cba128dda5265ee2b992c6ff2a379726f85ad`, SHA-256 `7e0
 - 22/12/2026: Configurações Clássicas V1.10.12 aprovadas fisicamente pelo proprietário; tema Natalino opcional solicitado com pisca-piscas a cada 2 s, V1.10.13 publicada pelo OTA protegido. Não mudar temas/telas aprovados; validar animação no hardware real.
 
 - 22/12/2026: proprietário aprovou Réveillon e determinou calendário automático permanente para todo novo tema festivo (véspera e dia, restauração no dia seguinte). V1.10.14 publicada via OTA, validação física pendente.
+
+
+## Auditoria de testes — 22/12/2026
+
+- V1.10.14 (OTA 48) preservada byte a byte; auditoria exclusivamente da infraestrutura e verificações. As 15 reprovações eram expectativas históricas (sucessivas alterações de layouts, mudanças intencionais do clima semanal e harness antigo), não 15 bugs físicos confirmados. Os antigos testes permanecem íntegros com fontes fixas; v1100_themes/v173_clock_layout/v1101_editorial foram calibrados na V1.10.2, pois o próprio conteúdo incorpora refinamentos posteriores ao nome; v190_wol usa V1.9.3, pois inclui verificações posteriores do ciclo de vida. Os outros usam respectivas versões históricas, conforme cada arquivo. As 14 referências foram conferidas com hashes de manifestos assinados.
+- Os 20 testes anteriormente aprovados continuam direcionados ao código atual, assim como três novos testes de contraste/alinhamento e clima diário/semanal com referência V1.10.12. Teste de manutenção compara hashes das funções originais RC1 auditadas e serviço embarcado, sem depender de arquivos externos da máquina de desenvolvimento. O runner exige todos os 38 testes e também executa novos testes KSD descobertos, falhando se qualquer teste reprovar. Sem modificar verificações OTA, assinatura, configuração de ambiente protegido ou pacote no Kindle.
+- Resultado local: 38/38 (texlua, simulação). Integração no workflow KSD de validação obrigatória com LuaJIT e verificação RSA de fixtures históricas; resultado remoto deve ser conferido no PR e na execução associada. Validação física da V1.10.14 ainda pendente; e-ink real não é emulado pelos testes.
