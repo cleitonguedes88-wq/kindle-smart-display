@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.11 (base V1.10.10; Classic devices layout and options submenu).
+-- Kindle Smart Display — V1.10.12 (base V1.10.11; Classic settings and submenus).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -1582,6 +1582,7 @@ function DigitalClock:_selectTheme(id)
         self:_updateClockRegions()
     end
     self.theme_picker=false
+    self.settings_menu=nil
     self.settings_open=false
     self.page=1
     self:_resetReturnTimer()
@@ -1703,9 +1704,11 @@ function DigitalClock:_refreshLightSetting()
     -- The frontlight itself needs no E-Ink refresh. Only the visible slider
     -- and requested percentage need updating at the end of the transition.
     if not self.panel_open or self.return_suspended or not self.settings_open then return end
+    local classic=self.preview and self.preview.theme=="classic"
+    if classic and (self.settings_menu or self.theme_picker) then return end
     local sx,sy=self.dimen.w/1024,self.dimen.h/758
-    local x0,y0=math.floor(34*sx),math.floor(518*sy)
-    local x1,y1=math.ceil(991*sx),math.ceil(606*sy)
+    local x0,y0=math.floor((classic and 27 or 34)*sx),math.floor((classic and 350 or 518)*sy)
+    local x1,y1=math.ceil((classic and 997 or 991)*sx),math.ceil((classic and 526 or 606)*sy)
     UIManager:setDirty(self,"ui",Geom:new{x=(self.dimen.x or 0)+x0,y=(self.dimen.y or 0)+y0,w=x1-x0,h=y1-y0})
 end
 
@@ -1803,6 +1806,7 @@ function DigitalClock:showClock()
     end
     self.panel_open = true
     self.page, self.settings_open, self.theme_picker = 1, false, false
+    self.settings_menu=nil
     self.return_suspended = false
     self:_cancelReturnTimer()
     self.lights = {{name="Cabeceira"},{name="Mesa"},{name="Parede"}}
@@ -4051,6 +4055,7 @@ function DigitalClock:_resetReturnTimer()
         self:_cancelWolMonitor()
         self.page, self.settings_open = 1, false
         self.theme_picker=false
+        self.settings_menu=nil
         self:_panelRedraw()
     end
     self.returnTimer = callback
@@ -4124,9 +4129,15 @@ function DigitalClock:_refreshTimedPage(now)
         -- Time/date, Wi-Fi state, alert status and footer can change independently.
         -- Frontlight changes retain their own slider-specific invalidation.
         self.visual_forecast_tick_key=nil
-        self:_dirtyTimedRegion(0,0,1024,66)
-        self:_dirtyTimedRegion(34,289,469,67)
-        self:_dirtyTimedRegion(34,443,469,67)
+        if self.preview.theme=="classic" then
+            self:_dirtyTimedRegion(0,0,1024,81)
+            if self.settings_menu=="system" then self:_dirtyTimedRegion(27,195,476,108)
+            elseif self.settings_menu=="climate" then self:_dirtyTimedRegion(27,195,970,108) end
+        else
+            self:_dirtyTimedRegion(0,0,1024,66)
+            self:_dirtyTimedRegion(34,289,469,67)
+            self:_dirtyTimedRegion(34,443,469,67)
+        end
         self:_dirtyTimedRegion(34,710,391,36)
         return
     end
@@ -4266,6 +4277,7 @@ function DigitalClock:setupAutoRefreshTime()
         self:_cancelPanelCleanup()
         self.panel_open = false
         self.theme_picker=false
+        self.settings_menu=nil
         closeBatteryWarning();self.battery_low_warned=false
         self.covers_fullscreen=false
         self:_clearPainterCache()
@@ -4289,6 +4301,7 @@ function DigitalClock:setupAutoRefreshTime()
         self:_cancelPanelCleanup()
         self.return_suspended = true
         self.theme_picker=false
+        self.settings_menu=nil
         self:_cancelWolDialog();self:_cancelWolMonitor()
         closeBatteryWarning();self.battery_low_warned=false
         self:_clearPainterCache()
@@ -4672,6 +4685,23 @@ local SETTINGS_LAYOUT={
     slider={x=103,y=560,w=818,h=46},
     timeout={x=34,y=620,w=469,h=62},interval={x=522,y=620,w=469,h=62},
 }
+SETTINGS_LAYOUT.classic={
+    mode={x=27,y=233,w=314,h=90,step=328,values={"day","night","auto"}},
+    minus={x=46,y=410,w=55,h=55}, plus={x=923,y=410,w=55,h=55},
+    slider={x=124,y=410,w=775,h=55},
+    menus={themes={x=27,y=553,w=314,h=95},system={x=355,y=553,w=314,h=95},climate={x=683,y=553,w=314,h=95}},
+    back={x=800,y=102,w=197,h=52},
+    toggles={
+        brightness_auto={x=47,y=470,w=929,h=49,view="main"},
+        wifi={x=27,y=195,w=476,h=108,view="system"},
+        eco={x=521,y=195,w=476,h=108,view="system"},
+        auto={x=27,y=320,w=476,h=108,view="system"},
+        startup={x=521,y=320,w=476,h=108,view="system"},
+        alerts={x=27,y=195,w=970,h=108,view="climate"},
+    },
+    timeout={x=27,y=445,w=970,h=108},
+    interval={x=27,y=320,w=970,h=108},
+}
 local function settingsToggleRect(i)
     local t=SETTINGS_LAYOUT.toggle
     return t.x+((i-1)%2)*t.stepx,t.y+math.floor((i-1)/2)*t.stepy,t.w,t.h
@@ -4752,7 +4782,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
     if not self.panel_open or not self[1] then return end
     self.dimen.x,self.dimen.y=x,y
     local cache=self.visual_painter_cache
-    local layout=self.theme_picker and "themes" or (self.settings_open and "settings" or tostring(self.page))
+    local layout=self.theme_picker and "themes" or (self.settings_open and ("settings:"..(self.settings_menu or "main")) or tostring(self.page))
     local slot_mode=self.settings_open or self.page==3 or self.page==4
     if not cache or cache.w~=self.dimen.w or cache.h~=self.dimen.h then
         self:_clearPainterCache()
@@ -4856,6 +4886,114 @@ function DigitalClock:_paintDisplay(bb,x,y)
         end
         return
     end
+    -- Classic settings preview: isolate secondary preferences by category.
+    if self.settings_open and not editorial then
+        local soft,rule=panelGray(6),panelGray(9)
+        local menu=self.settings_menu
+        local cs=SETTINGS_LAYOUT.classic
+        local function box(x,y,w,h,selected)
+            outline(x,y,w,h,18,selected and 3 or 2,selected and black or soft)
+        end
+        local function label(s,x,y,w,h,sz,bold,align)
+            text(s,x,y,w,h,sz,bold,align,false,0)
+        end
+        local function switch(x,y,on)
+            roundfill(x,y,58,30,15,on and black or soft)
+            roundfill(x+(on and 31 or 4),y+4,22,22,11,white)
+        end
+        local function toggle(x,y,w,h,name,status,on,ico)
+            box(x,y,w,h)
+            icon(ico,x+24,y+(h-32)/2,32,false,0)
+            label(name,x+76,y+12,w-166,42,27,true,"left")
+            label(status,x+76,y+53,w-166,32,23,false,"left")
+            switch(x+w-79,y+(h-30)/2,on)
+        end
+        local function more(x,y,w,h,name,status,ico)
+            box(x,y,w,h)
+            icon(ico,x+24,y+(h-32)/2,32,false,0)
+            label(name,x+76,y+12,w-155,42,27,true,"left")
+            label(status,x+76,y+53,w-155,32,23,false,"left")
+            label("›",x+w-66,y,45,h,48,false)
+        end
+        label(self:_getDateString():match("^[^\n]+"),27,22,800,49,26,true,"left")
+        label(os.date("%H:%M"),880,22,117,49,26,true,"right")
+        rect(27,80,970,2,rule)
+        label(menu=="system" and "Sistema" or menu=="climate" and "Clima" or "Configurações",27,99,730,58,42,true,"left")
+        if menu then
+            local b=cs.back
+            outline(b.x,b.y,b.w,b.h,12,2,soft)
+            label("Voltar",b.x+8,b.y,b.w-16,b.h,25,true)
+        elseif theme.motif then
+            for i=0,5 do roundfill(886+i*15,118,36,26,13,panelGray(15-math.floor(i/2))) end
+        end
+        local function state(k) return self.preview[k] and "Ativado" or "Desativado" end
+        if menu=="system" then
+            local wifi=self:_wifiState()
+            local status=wifi==nil and "Indisponível" or wifi and (self:_wifiConnected()==false and "Sem conexão" or "Conectado") or (self.preview.wifi and (self.wifi_waits or 0)>0 and "Conectando..." or "Desativado")
+            local b=cs.toggles.wifi
+            toggle(b.x,b.y,b.w,b.h,"Wi-Fi",status,wifi==nil and self.preview.wifi or wifi,"wifi")
+            local b=cs.toggles.eco
+            toggle(b.x,b.y,b.w,b.h,"Economia de energia",state("eco"),self.preview.eco,"leaf")
+            local b=cs.toggles.auto
+            toggle(b.x,b.y,b.w,b.h,"Retorno automático",state("auto"),self.preview.auto,"clock")
+            local b=cs.toggles.startup
+            toggle(b.x,b.y,b.w,b.h,"Inicialização automática",state("startup"),self.preview.startup,"power")
+            local secs=self.preview.timeout
+            local b=cs.timeout
+            more(b.x,b.y,b.w,b.h,"Retorno ao relógio",secs==30 and "30 segundos" or secs==60 and "1 minuto" or (secs/60).." minutos","clock")
+        elseif menu=="climate" then
+            local b=cs.toggles.alerts
+            toggle(b.x,b.y,b.w,b.h,"Alertas do clima",self:_alertStatus(),self.preview.alerts,"alert")
+            local b=cs.interval
+            more(b.x,b.y,b.w,b.h,"Atualização do clima",self.preview.interval.." minutos","clock")
+        else
+            label("Modo de exibição",27,173,970,36,27,true,"left")
+            rect(27,216,970,2,rule)
+            local m=cs.mode
+            for i,v in ipairs(m.values) do
+                local xx=m.x+(i-1)*m.step
+                local selected=self.preview.night_mode==v
+                box(xx,m.y,m.w,m.h,selected)
+                icon(({"sun","moon","clock"})[i],xx+22,261,34,false,0)
+                label(({"Dia","Noite","Automático"})[i],xx+72,233,230,90,29,true,"left")
+            end
+            label("Iluminação da tela",27,350,650,36,27,true,"left")
+            local auto=self.preview.brightness_auto
+            local level=auto and self.frontlight_percent or self.preview.brightness
+            if auto and self.frontlight_percent==nil then level=nil end
+            label(level~=nil and level.."%" or "—",856,350,141,36,29,true,"right")
+            box(27,397,970,128)
+            local c=auto and soft or black
+            local g=auto and 6 or 0
+            local minus,plus,sl=cs.minus,cs.plus,cs.slider
+            outline(minus.x,minus.y,minus.w,minus.h,12,2,c)
+            outline(plus.x,plus.y,plus.w,plus.h,12,2,c)
+            text("−",minus.x,minus.y,minus.w,minus.h,33,true,nil,false,g)
+            text("+",plus.x,plus.y,plus.w,plus.h,33,true,nil,false,g)
+            roundfill(sl.x,sl.y+23,sl.w,8,4,panelGray(11))
+            if level and level>0 then roundfill(sl.x,sl.y+23,sl.w*level/100,8,4,c) end
+            if level then roundfill(sl.x+sl.w*level/100-10,sl.y+17,20,20,10,c) end
+            label("Brilho automático",47,475,650,39,25,false,"left")
+            switch(918,479,auto)
+            for _,v in ipairs({{"Temas","ksd_grid","themes"},{"Sistema","ksd_wol_gear","system"},{"Clima","sun","climate"}}) do
+                local b=cs.menus[v[3]]
+                local xx=b.x
+                box(xx,b.y,b.w,b.h)
+                icon(v[2],xx+22,582,35,false,0,v[2]=="ksd_wol_gear" and 64 or nil)
+                label(v[1],xx+72,553,198,95,29,true,"left")
+                label("›",xx+270,553,33,95,43,false)
+            end
+        end
+        rect(27,676,970,2,rule)
+        local status=(self.preferences_unsaved or not self.persistence) and self:_preferencesStatus()
+            or "Bateria: "..battery().." · Wi-Fi "..(self:_wifiConnected()==true and "conectado" or "offline")
+        label(status,34,710,391,36,18,false,"left")
+        icon("ksd_chevron",490,715,30,false,0)
+        outline(600,701,262,45,12,2,soft)
+        label("Buscar atualizações",606,701,250,45,21,true)
+        label("V1.10.12",870,710,121,36,19,false,"right")
+        return
+    end
     if self.settings_open then
         header("Configurações")
         local t=SETTINGS_LAYOUT.theme
@@ -4949,7 +5087,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.11",870,710,121,36,19,false,"right")
+        text("V1.10.12",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -5482,6 +5620,7 @@ function DigitalClock:_panelRedraw(force_full)
     local key=tostring(self.page)..":"..tostring(self.settings_open)..":"..tostring(self.night_active)
     if self.preview and self.preview.theme and self.preview.theme~="classic" then key=key..":"..self.preview.theme end
     if self.theme_picker then key=key..":themes" end
+    if self.settings_open and self.settings_menu then key=key..":"..self.settings_menu end
     if self.wol_menu_open and self.page==5 and not self.settings_open then key=key..":wol-menu" end
     local changed=self.visual_layout_key~=key
     self.visual_layout_key=key
@@ -5508,8 +5647,15 @@ function DigitalClock:onPanelSwipe(_,ges)
         else self:_resetReturnTimer() end
         return true
     end
-    if dir=="south" then self.settings_open=true
-    elseif dir=="north" then self.settings_open=false
+    if self.settings_open and self.settings_menu then
+        if dir=="north" then
+            self.settings_menu=nil
+            self:_resetReturnTimer();self:_panelRedraw(true)
+        else self:_resetReturnTimer() end
+        return true
+    end
+    if dir=="south" then self.settings_open=true;self.settings_menu=nil
+    elseif dir=="north" then self.settings_open=false;self.settings_menu=nil
     elseif not self.settings_open and dir=="west" then self.page=self.page%5+1
     elseif not self.settings_open and dir=="east" then self.page=(self.page+3)%5+1 end
     if self.page==5 and not self.settings_open then self:_startWolMonitor()
@@ -5731,7 +5877,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.11","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.12","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -5880,11 +6026,29 @@ function DigitalClock:onPanelTap(_,ges)
             else self:_resetReturnTimer() end
             return true
         end
+        local classic=self.preview.theme=="classic"
+        local cs=SETTINGS_LAYOUT.classic
+        local view=classic and (self.settings_menu or "main") or "main"
+        local function hit(b) return inside(b.x,b.y,b.w,b.h) end
         local t=SETTINGS_LAYOUT.theme
-        if inside(t.x,t.y,t.w,t.h) then
+        if (classic and view=="main" and hit(cs.menus.themes)) or (not classic and hit(t)) then
+            self.settings_menu=nil
             self.theme_picker=true
             self.theme_picker_page=1
             self:_resetReturnTimer();self:_panelRedraw(true);return true
+        end
+        if classic then
+            if view~="main" and hit(cs.back) then
+                self.settings_menu=nil
+                self:_resetReturnTimer();self:_panelRedraw(true);return true
+            elseif view=="main" then
+                for _,menu in ipairs({"system","climate"}) do
+                    if hit(cs.menus[menu]) then
+                        self.settings_menu=menu
+                        self:_resetReturnTimer();self:_panelRedraw(true);return true
+                    end
+                end
+            end
         end
         if self.preferences_unsaved and self.persistence and inside(28,707,400,40) then
             self:_savePreferences();self:_resetReturnTimer();self:_panelRedraw();return true
@@ -5892,7 +6056,7 @@ function DigitalClock:onPanelTap(_,ges)
         if inside(870,704,121,50) then
             self:_resetReturnTimer();self:_showAuditMenu();return true
         end
-        if inside(600,704,262,50) then
+        if (classic and inside(600,701,262,45)) or (not classic and inside(600,704,262,50)) then
             -- KSD-141-PREVIEW: never load an OTA service from the display.
             local function getEnabledService()
                 local name="ksd_ota_validacao"
@@ -5940,16 +6104,18 @@ function DigitalClock:onPanelTap(_,ges)
         end
         local before = {}
         for k,v in pairs(self.preview) do before[k]=v end
-        local m=SETTINGS_LAYOUT.mode
+        local layout=classic and cs or SETTINGS_LAYOUT
+        local m=layout.mode
         for i,mode in ipairs(m.values) do
-            if inside(m.x+(i-1)*m.step,m.y,m.w,m.h) then
+            if view=="main" and inside(m.x+(i-1)*m.step,m.y,m.w,m.h) then
                 self.preview.night_mode=mode
                 self.preview.night=mode=="auto"
             end
         end
         local wifiTap=false
         for i,k in ipairs(SETTINGS_LAYOUT.toggle.keys) do
-            if inside(settingsToggleRect(i)) then
+            local b=cs.toggles[k]
+            if (classic and b.view==view and hit(b)) or (not classic and inside(settingsToggleRect(i))) then
                 if k=="wifi" then
                     wifiTap=true
                     local state=self:_wifiState()
@@ -5960,17 +6126,16 @@ function DigitalClock:onPanelTap(_,ges)
                 else self.preview[k]=not self.preview[k] end
             end
         end
-        local function hit(b) return inside(b.x,b.y,b.w,b.h) end
-        local sl=SETTINGS_LAYOUT.slider
-        if hit(SETTINGS_LAYOUT.minus) then
+        local sl=layout.slider
+        if view=="main" and hit(layout.minus) then
             if not self.preview.brightness_auto then self.preview.brightness=math.max(0,self.preview.brightness-10) end
-        elseif hit(SETTINGS_LAYOUT.plus) then
+        elseif view=="main" and hit(layout.plus) then
             if not self.preview.brightness_auto then self.preview.brightness=math.min(100,self.preview.brightness+10) end
-        elseif hit(sl) then
+        elseif view=="main" and hit(sl) then
             if not self.preview.brightness_auto then self.preview.brightness=math.floor((x-sl.x)/sl.w*20+0.5)*5 end
-        elseif hit(SETTINGS_LAYOUT.timeout) then local a={[30]=60,[60]=120,[120]=300,[300]=30};self.preview.timeout=a[self.preview.timeout]
-        elseif hit(SETTINGS_LAYOUT.interval) then local a={[15]=30,[30]=60,[60]=15};self.preview.interval=a[self.preview.interval]
-        elseif inside(440,699,144,59) then self.settings_open=false end
+        elseif (not classic or view=="system") and hit(layout.timeout) then local a={[30]=60,[60]=120,[120]=300,[300]=30};self.preview.timeout=a[self.preview.timeout]
+        elseif (not classic or view=="climate") and hit(layout.interval) then local a={[15]=30,[30]=60,[60]=15};self.preview.interval=a[self.preview.interval]
+        elseif inside(440,699,144,59) then self.settings_open=false;self.settings_menu=nil end
         if self.preview.brightness_auto~=before.brightness_auto then
             self:_cancelAutoLight()
             if self.preview.brightness_auto then
