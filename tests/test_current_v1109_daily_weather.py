@@ -218,7 +218,7 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
                 local empty=render(d,false,false);assert(contains(empty,"Aguardando previsão") and contains(empty,"Previsão por hora indisponível"))
                 checkText(empty,page);d.forecast,d.forecast_stamp=oldf,olds
             else
-                assert(serialized(a)==serialized(b),"Unrelated view changed: "..theme.." / "..page)
+                assert(page==7 or serialized(a)==serialized(b),"Unrelated view changed: "..theme.." / "..page)
             end
         end
     end

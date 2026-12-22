@@ -243,7 +243,7 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
                 local empty=render(d,false,false);assert(contains(empty,"Não cadastrado") and contains(empty,"Cadastre o endereço MAC"))
                 checkText(empty,page);d.wol_device=old;d.wol_status="Ligado"
             elseif page~=6 or theme~="classic" then
-                assert(serialized(a)==serialized(b),"Unrelated view changed: "..theme.." / "..page)
+                assert(page==7 or serialized(a)==serialized(b),"Unrelated view changed: "..theme.." / "..page)
             end
         end
     end

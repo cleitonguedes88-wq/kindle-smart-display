@@ -48,10 +48,10 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
         assert(serialized(cl)==serialized(nat),"Natalino changed interior page "..page)
     end
     -- The right navigation arrow selects the third theme card.
-    cfg(d,7);d.theme_picker_page=2;local menu=render(d,false,false);assert(contains(menu,"Natalino") and contains(menu,"Feliz Natal"))
+    cfg(d,7);d.festive_picker=true;d.theme_picker_page=5;local menu=render(d,false,false);assert(contains(menu,"Natal") and contains(menu,"Comemorativos"))
     -- Actual touch and actual theme selection.
-    d.preview.theme="classic";d.theme_picker_page=1;tap(d,881,658);assert(d.theme_picker_page==2)
-    top=d;tap(d,235,300);assert(d.preview.theme=="natalino" and not d.settings_open and d.page==1)
+    d.preview.theme="classic";d.theme_picker_page=4;tap(d,881,658);assert(d.theme_picker_page==5)
+    top=d;tap(d,135,470);assert(d.preview.theme=="natalino" and not d.settings_open and d.page==1)
     local cb=d.festive_tick;assert(cb and scheduled[cb]==2);d:_syncFestiveAnimation();assert(d.festive_tick==cb)
     dirty={};local before=d.festive_phase or 0;run(cb);assert(d.festive_phase==1-before and #dirty==1)
     local r=dirty[1].region;assert(r.y==0 and r.w==wh[1] and r.h==math.ceil(108*wh[2]/758))
@@ -65,8 +65,8 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
     d.last_digit_time="1223";local n,region=d:_updateClockDigits("1224")
     assert(n==1 and region.y==math.floor(117*wh[2]/758) and region.y+region.h<=math.ceil(568*wh[2]/758))
     d:_selectTheme("classic");assert(not d.festive_tick)
-    cfg(d,7);d.theme_picker_page=2;local pick=render(d,false,false);assert(contains(pick,"Réveillon") and contains(pick,"Feliz Ano Novo"))
-    tap(d,745,300);assert(d.preview.theme=="reveillon" and d.normal_theme=="classic" and d.festive_tick)
+    cfg(d,7);d.festive_picker=true;d.theme_picker_page=1;local pick=render(d,false,false);assert(contains(pick,"Ano-Novo"))
+    tap(d,135,250);assert(d.preview.theme=="reveillon" and d.normal_theme=="classic" and d.festive_tick)
     d.festive_phase=0;local r0=render(d,false,false);assert(contains(r0,"Feliz Ano Novo"))
     d.festive_phase=1;local r1=render(d,false,false);assert(serialized(r0)~=serialized(r1))
     assert(afterHeader(r0,wh[2])==afterHeader(r1,wh[2]))

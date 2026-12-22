@@ -56,7 +56,7 @@ at(d,2027,1,2,"editorial",0,0,0)
 at(d,2027,12,24,"natalino",0)
 at(d,2028,1,1,"reveillon",0)
 at(d,2028,1,2,"editorial",0)
-at(d,2028,2,29,"editorial")
+at(d,2028,2,29,"carnival")
 -- Manual seasonal preview expires at local midnight; never persists.
 set(2028,3,1);local before=writes
 assert(d:_selectTheme("reveillon") and d.preview.theme=="reveillon" and writes==before)
