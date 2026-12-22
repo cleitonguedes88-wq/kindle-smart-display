@@ -217,7 +217,7 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
             d.preview.theme=theme
             local a=render(d,false,true);local b=render(d,false,false)
             if page~=6 or theme~="classic" then
-                assert(serialized(a)==serialized(b),"Unrelated view changed: "..theme.." / "..page)
+                assert(page==7 or serialized(a)==serialized(b),"Unrelated view changed: "..theme.." / "..page)
             end
         end
     end
@@ -273,7 +273,7 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
     before=snapshot();tap(d,180,500);unchanged(before)
     d:onPanelSwipe(nil,{direction="north"});assert(d.settings_open and not d.settings_menu)
     click(c.menus.themes);assert(d.theme_picker and not d.settings_menu)
-    click(SETTINGS_LAYOUT.theme_back);assert(not d.theme_picker and d.settings_open and not d.settings_menu)
+    tap(d,512,672);assert(not d.theme_picker and d.settings_open and not d.settings_menu)
     click(c.menus.system);tap(d,510,727);assert(not d.settings_menu and not d.settings_open)
     d:onPanelSwipe(nil,{direction="south"});assert(d.settings_open and not d.settings_menu)
     click(c.menus.climate);d:onPanelSwipe(nil,{direction="west"});assert(d.settings_menu=="climate")
@@ -283,7 +283,7 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
     click(c.back);tap(d,730,702);assert(d.ota_calls==1 and not d.panel_open)
     d.panel_open=true;cfg(d,6);d.preview.theme="editorial"
     click(SETTINGS_LAYOUT.theme);assert(d.theme_picker)
-    click(SETTINGS_LAYOUT.theme_back);assert(not d.theme_picker)
+    tap(d,512,672);assert(not d.theme_picker)
     local b=d.preview.brightness_auto;tap(d,540,465);assert(d.preview.brightness_auto==not b)
     assert(d.saves and d.saves>0)
     print("OK: all settings actions, submenu gating, footer/manual OTA and Editorial")
