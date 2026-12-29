@@ -51,6 +51,7 @@ jobs:
       expires: ${{ steps.prepare.outputs.expires }}
       manifest_sha256: ${{ steps.prepare.outputs.manifest_sha256 }}
       sequence: ${{ steps.prepare.outputs.sequence }}
+      transition_sha256: ${{ steps.prepare.outputs.transition_sha256 }}
     steps:
       - name: Obter somente a infraestrutura confiavel
         shell: bash
@@ -102,11 +103,13 @@ jobs:
         env:
           RELEASE_EXPIRES: ${{ needs.preview.outputs.expires }}
           APPROVED_MANIFEST_SHA256: ${{ needs.preview.outputs.manifest_sha256 }}
+          APPROVED_TRANSITION_SHA256: ${{ needs.preview.outputs.transition_sha256 }}
         shell: bash
         run: |
           set -euo pipefail
           test -n "$RELEASE_EXPIRES"
           test -n "$APPROVED_MANIFEST_SHA256"
+          test -n "$APPROVED_TRANSITION_SHA256"
           python3 -B tests/prepare_remote_release.py
       - name: Assinar e verificar sem executar o candidato
         env:
@@ -126,6 +129,13 @@ jobs:
           PACKAGE="$RUNNER_TEMP/ksd-package"
           openssl dgst -sha256 -sign "$KEY_DIR/private.pem" -passin env:KSD_SIGNING_PASSPHRASE \
             -out "$PACKAGE/ksd-manifest.sig" "$PACKAGE/ksd-manifest.txt"
+          for manifest in "$PACKAGE"/ksd-transitions/*.txt; do
+            [ -f "$manifest" ] || continue
+            openssl dgst -sha256 -sign "$KEY_DIR/private.pem" -passin env:KSD_SIGNING_PASSPHRASE \
+              -out "${manifest%.txt}.sig" "$manifest"
+            test "$(wc -c < "${manifest%.txt}.sig")" -eq 384
+            openssl dgst -sha256 -verify ksd_public.pem -signature "${manifest%.txt}.sig" "$manifest"
+          done
           unset KSD_SIGNING_PASSPHRASE
           test "$(wc -c < "$PACKAGE/ksd-manifest.sig")" -eq 384
           openssl dgst -sha256 -verify ksd_public.pem \
@@ -135,6 +145,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_MANIFEST_SHA256: ${{ needs.preview.outputs.manifest_sha256 }}
+          APPROVED_TRANSITION_SHA256: ${{ needs.preview.outputs.transition_sha256 }}
           SEQUENCE: ${{ needs.preview.outputs.sequence }}
         shell: bash
         run: |
@@ -144,12 +155,42 @@ jobs:
           test "$(sha256sum "$PACKAGE/ksd-main.lua" | cut -d' ' -f1)" = "$PAYLOAD_SHA256"
           test "$(sha256sum "$PACKAGE/ksd-manifest.txt" | cut -d' ' -f1)" = "$APPROVED_MANIFEST_SHA256"
           openssl dgst -sha256 -verify ksd_public.pem -signature "$PACKAGE/ksd-manifest.sig" "$PACKAGE/ksd-manifest.txt"
+          PYTHONPATH=tests python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from ota_transitions import read_signed, set_digest
+          package=Path(os.environ["RUNNER_TEMP"])/"ksd-package"
+          manifests=read_signed(package,(package/"ksd-manifest.txt").read_bytes(),Path("ksd_public.pem"))
+          assert set_digest(manifests)==os.environ["APPROVED_TRANSITION_SHA256"], "approved set changed"
+          PY
           for name in ksd-main.lua ksd-manifest.txt ksd-manifest.sig; do
             cp -- "$PACKAGE/$name" "$name"
             git add -- "$name"
             test "$(git show ":$name" | sha256sum | cut -d' ' -f1)" = "$(sha256sum "$PACKAGE/$name" | cut -d' ' -f1)"
           done
-          test "$(git diff --cached --name-only | LC_ALL=C sort)" = "$(printf '%s\n' ksd-main.lua ksd-manifest.sig ksd-manifest.txt)"
+          mkdir -p ksd-transitions
+          for name in "$PACKAGE"/ksd-transitions/*; do
+            [ -f "$name" ] || continue
+            leaf="${name##*/}"
+            cp -- "$name" "ksd-transitions/$leaf"
+            git add -- "ksd-transitions/$leaf"
+            test "$(git show ":ksd-transitions/$leaf" | sha256sum | cut -d' ' -f1)" = "$(sha256sum "$name" | cut -d' ' -f1)"
+          done
+          PYTHONPATH=tests python3 - <<'PY'
+          import os, subprocess
+          from pathlib import Path
+          from ota_transitions import read_signed, set_digest
+          package=Path(os.environ["RUNNER_TEMP"])/"ksd-package"
+          canonical=(package/"ksd-manifest.txt").read_bytes()
+          expected=read_signed(package,canonical,Path("ksd_public.pem"))
+          actual=read_signed(Path("."),canonical,Path("ksd_public.pem"))
+          assert actual==expected and set_digest(actual)==os.environ["APPROVED_TRANSITION_SHA256"]
+          allowed={"ksd-main.lua","ksd-manifest.txt","ksd-manifest.sig"} | {
+              "ksd-transitions/"+base+ext for base in expected for ext in (".txt",".sig")
+          }
+          changed=set(subprocess.check_output(["git","diff","--cached","--name-only","-z"]).decode().strip("\0").split("\0"))
+          assert {"ksd-main.lua","ksd-manifest.txt","ksd-manifest.sig"} <= changed <= allowed
+          PY
           git -c core.hooksPath=/dev/null -c commit.gpgsign=false \
             -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m "KSD V$RELEASE_VERSION OTA $SEQUENCE"
