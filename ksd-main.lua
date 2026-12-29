@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.19 (base V1.10.18; signed OTA service maintenance, stage 2A).
+-- Kindle Smart Display — V1.10.20 (base V1.10.19; signed OTA transition maintenance, stage 2B).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -373,6 +373,8 @@ end
 -- Not called from startup or an update worker. The OS/network settings are not
 -- changed until the owner confirms the corresponding local menu action.
 function DigitalClock:_maintenance1103(action)
+    local stage2b=action=="ota3"
+    if stage2b then action="ota2" end
     local ConfirmBox=require("ui/widget/confirmbox")
     local function message(text) UIManager:show(InfoMessage:new{text=text}) end
     local function validPairing(value)
@@ -2332,6 +2334,65 @@ return Service
 ]=====]
                 local newHash="0bec63805274706d28cc0d6132287afdb7a7eaf9f6ac70b5a5e8d1d107998b64"
                 assert(hash(revised)==newHash,"Correção divergente")
+                if stage2b then
+                    assert(info.highest>=53 and info.pending=="-", "Instalação OTA não finalizada")
+                    local priorHash=newHash
+                    local function replaceOnce(a,b)
+                        local first,last=revised:find(a,1,true)
+                        assert(first and not revised:find(a,last+1,true),"Base de manutenção divergente")
+                        revised=revised:sub(1,first-1)..b..revised:sub(last+1)
+                    end
+                    replaceOnce([======[    assert(name=="ksd-manifest.txt" or name=="ksd-manifest.sig" or name=="ksd-main.lua","nome invalido")
+    local cmd=]======],[======[    local baseDigest,ext=name:match("^ksd%-transitions/([0-9a-f]+)%.([a-z]+)$")
+    local transition=baseDigest and #baseDigest==64 and ((ext=="txt" and limit==2048) or (ext=="sig" and limit==384))
+    assert(name=="ksd-manifest.txt" or name=="ksd-manifest.sig" or name=="ksd-main.lua" or transition,"nome invalido")
+    local cmd=]======])
+                    replaceOnce([======[local Service={ksd_revision="KSD-OTA-S2A-V1"}]======],[======[local Service={ksd_revision="KSD-OTA-S2A-V1",ksd_transition_revision="KSD-OTA-S2B-V1"}]======])
+                    replaceOnce([======[local function seamlessPrepare(localSource)]======],[======[-- Choose a per-base authorization only after authenticating the current canonical release.
+-- A signed transition must match every byte of canonical metadata except its exact base.
+local function selectReleaseMetadata(st,fetch,localSource,verify,now)
+    local msg=assert(fetch("ksd-manifest.txt",2048))
+    local sig=assert(fetch("ksd-manifest.sig",384))
+    assert(type(msg)=="string" and #msg>0 and #msg<=2048 and #sig==384 and verify(msg,sig),"Manifesto principal invalido")
+    if localSource then return msg,sig end -- Emergency inbox remains exact-base-only.
+    local seq,version,expiry,size,sha,basehash=msg:match("^KSD%-OTA%-RELEASE%-V1\nproject=kindle%-smart%-display\nchannel=stable\nsequence=(%d+)\nversion=(%d+%.%d+%.%d+)\nexpires=(%d+)\nsize=(%d+)\nsha256=([0-9a-f]+)\nbase_sha256=([0-9a-f]+)\npayload=ksd%-main%.lua\n$")
+    assert(seq and validhash(basehash) and validhash(sha) and validhash(st.active),"Manifesto principal invalido")
+    if (seqnum(seq)==st.highest and sha==st.active) or basehash==st.active then return msg,sig end
+    -- Validate canonical schema, expiry and high-water sequence independently of the local base.
+    -- This synthetic policy call is NOT authorization to install; the actual manifest below
+    -- must independently authorize the real active hash and pass ReleaseQuery/authenticate.
+    parseManifest(msg,now,{highest=st.highest,active=basehash})
+    assert(sha~=st.active,"Pacote igual ao instalado")
+    local path="ksd-transitions/"..st.active
+    local alt=assert(fetch(path..".txt",2048))
+    local altSig=assert(fetch(path..".sig",384))
+    local expected,count=msg:gsub("base_sha256="..basehash.."\n","base_sha256="..st.active.."\n")
+    assert(count==1 and alt==expected and #altSig==384 and verify(alt,altSig),"Transicao assinada invalida")
+    return alt,altSig
+end
+local function seamlessPrepare(localSource)]======])
+                    replaceOnce([======[    local msg=assert(fetch("ksd-manifest.txt",2048))
+    local sig=assert(fetch("ksd-manifest.sig",384))
+    local policy=ReleaseQuery]======],[======[    local msg,sig=selectReleaseMetadata(st,fetch,localSource,
+        function(m,s)return cryptoTest(m,s,"")==1 end,os.time())
+    local policy=ReleaseQuery]======])
+                    newHash="682506e7119620c3022bbfbb4d0ac1473623a34520b1749a61ad0dfda2fc1664"
+                    assert(hash(revised)==newHash,"Correção de transição divergente")
+                    if originalHash==newHash then
+                        assert(info.service==newHash,"Serviço em disco divergente")
+                        return "KSD_OTA2_RESTART"
+                    end
+                    assert(info.service==priorHash and originalHash==priorHash,"Serviço 2A não reconhecido")
+                    assert(revised:byte(1)~=27 and (loadstring or load)(revised,"@KSD-OTA-S2B"),"Sintaxe inválida")
+                    local backup=state.."/service-before-stage2b-"..priorHash..".lua"
+                    local saved=readFile(backup,131072,true)
+                    if saved then assert(hash(saved)==priorHash,"Backup do serviço divergente")
+                    else NativePut.put(backup,original,lfs,lock.held,true) end
+                    assert(hash(readFile(backup,131072))==priorHash and readFile(path,131072)==original,"Base ou backup alterado")
+                    NativePut.put(path,revised,lfs,lock.held,true)
+                    assert(hash(readFile(path,131072))==newHash,"Verificação final da correção falhou")
+                    return "KSD_OTA2_RESTART"
+                end
                 if originalHash==newHash then
                     assert(info.service==newHash,"Serviço em disco divergente")
                     return "KSD_OTA2_RESTART"
@@ -6593,7 +6654,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.19",870,710,121,36,19,false,"right")
+        label("V1.10.20",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -6689,7 +6750,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.19",870,710,121,36,19,false,"right")
+        text("V1.10.20",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -7491,7 +7552,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.19","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.20","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -7590,7 +7651,7 @@ function DigitalClock:_showLocalAudit()
                             local valid,digest=pcall(hash,data)
                             if valid then
                                 if digest==expected[name] or (name=="service.lua" and
-                                    (digest=="deb1f116f5278ac7c47becb9d7a7e5ec81c6f86c9c7f312a32d0a0edd10d8327" or digest=="0bec63805274706d28cc0d6132287afdb7a7eaf9f6ac70b5a5e8d1d107998b64")) then
+                                    (digest=="deb1f116f5278ac7c47becb9d7a7e5ec81c6f86c9c7f312a32d0a0edd10d8327" or digest=="0bec63805274706d28cc0d6132287afdb7a7eaf9f6ac70b5a5e8d1d107998b64" or digest=="682506e7119620c3022bbfbb4d0ac1473623a34520b1749a61ad0dfda2fc1664")) then
                                     result="OK";same=same+1
                                 else result="Difere" end
                             end
@@ -7722,7 +7783,8 @@ function DigitalClock:onPanelTap(_,ges)
             UIManager:scheduleIn(1,function()
                 local valid,current=pcall(getEnabledService)
                 if not valid or current~=service or current.check~=check then unavailable();return end
-                if current.ksd_revision=="KSD-OTA-S2A-V1" then check()
+                if current.ksd_transition_revision=="KSD-OTA-S2B-V1" and current.ksd_revision=="KSD-OTA-S2A-V1" then check()
+                elseif current.ksd_revision=="KSD-OTA-S2A-V1" then self:_maintenance1103("ota3")
                 else self:_maintenance1103("ota2") end
             end)
             return true
