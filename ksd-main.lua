@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.16 (base V1.10.15; Christmas eve exception).
+-- Kindle Smart Display — V1.10.18 (base V1.10.16; safe automatic lighting IP recovery).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -2528,6 +2528,8 @@ function DigitalClock:_loadMagicRegistry()
         if ok then saved=v end
     end
     self.magic_registry=cleanMagicRegistry(saved)
+    self.magic_registry_saved=self.magic_registry
+    self.magic_recovery_scan=nil
     self:_invalidateMagicStates()
 end
 function DigitalClock:_invalidateMagicStates()
@@ -2633,8 +2635,9 @@ function DigitalClock:_startMagicRefresh(preserve,quiet)
                 local entry=registry[i]
                 if entry then
                     local job,err
-                    if magicMAC(entry.mac) then job,err=beginMagicQuery(entry.ip,2.5)
-                    else err="MAC ausente. Recadastre a fita." end
+                    if magicMAC(entry.mac) and entry.ip then job,err=beginMagicQuery(entry.ip,2.5)
+                    elseif not magicMAC(entry.mac) then err="MAC ausente. Recadastre a fita."
+                    else err="IP ainda não localizado" end
                     jobs[i]={job=job,entry=entry,error=err}
                     remaining=remaining+1
                 end
@@ -2674,7 +2677,7 @@ function DigitalClock:_startMagicRefresh(preserve,quiet)
             elseif #changed>0 or status_changed or scene~=self.scene then
                 self:_redrawMagicReadings(changed,status_changed and "ui" or nil,scene~=self.scene)
             end
-            self:_queueMagicRead();return
+            if not self:_startMagicRecovery(not preserve) then self:_queueMagicRead() end;return
         end
         if #changed>0 then self:_redrawMagicReadings(changed,nil,false) end
         UIManager:scheduleIn(0.05,callback)
@@ -2696,15 +2699,21 @@ function DigitalClock:_refreshMagicAfterInteraction()
 end
 
 function DigitalClock:_saveMagicRegistry(index,entry)
-    local old=self.magic_registry
+    local old=self.magic_registry_saved or self.magic_registry
     local next_registry=cleanMagicRegistry(old)
+    if entry then
+        for key,other in pairs(next_registry) do
+            if key~=tostring(index) and (other.ip==entry.ip or other.mac==entry.mac) then return false end
+        end
+    end
     next_registry[tostring(index)]=entry
     if not self:_savePanelSettings("magic_registry_v1",next_registry) then
         -- Avoid leaving a failed write in the settings object's in-memory table.
         if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"magic_registry_v1",old) end
         return false
     end
-    self.magic_registry=next_registry
+    self.magic_registry=next_registry;self.magic_registry_saved=next_registry
+    self.magic_recovery_scan=nil
     return true
 end
 function DigitalClock:_showMagicRegistryDialog(index)
@@ -2726,7 +2735,7 @@ function DigitalClock:_showMagicRegistryDialog(index)
     end
     dialog=InputDialog:new{
         title=self.lights[index].name.." — IP, MAC (12 dígitos hex.)",
-        input=old and (old.ip..", "..(old.mac or "")) or "",input_type="text",
+        input=old and ((old.ip or old.last_ip or "")..", "..(old.mac or "")) or "",input_type="text",
         buttons={{{text="Cancelar",id="close",callback=finish},
         {text="Remover",callback=function()
             if self.magic_wizard~=dialog or not self:_magicVisible() or self.magic_registry[key]~=old then return end
@@ -2741,7 +2750,7 @@ function DigitalClock:_showMagicRegistryDialog(index)
             if self.magic_wizard~=dialog or not self:_magicVisible() or self.magic_registry[key]~=old then return end
             local entry=magicEntry(dialog:getInputText())
             if not entry then notice("Digite IP privado, vírgula e MAC (12 caracteres hexadecimais).") ;return end
-            for k,v in pairs(self.magic_registry) do
+            for k,v in pairs(self.magic_registry_saved or self.magic_registry) do
                 if k~=key and (entry.ip==v.ip or entry.mac==v.mac) then notice("IP ou MAC já cadastrado em outra fita.");return end
             end
             if not self:_magicOnline() then notice("Conecte o Kindle ao Wi-Fi local.");return end
@@ -3133,6 +3142,165 @@ magicPowerIdentity=function(entry)
     if magicARP(route)[ip]~=mac then return nil,"MAC não confirmado. Confira IP e recadastre." end
     return true
 end
+-- Match only enrolled MACs; an ambiguous ARP mapping is never accepted.
+local function magicUniqueIP(neighbors,route,mac)
+    local found
+    for ip,neighbor in pairs(neighbors) do
+        if magicMAC(neighbor)==mac and privateMagicIP(ip)==ip and ip:sub(1,#route.prefix)==route.prefix then
+            if found then return nil end
+            found=ip
+        end
+    end
+    return found
+end
+
+-- Derive a volatile, unique-IP registry. Keep the original saved associations
+-- unchanged, including the MAC and previous IP of an offline/displaced strip.
+local function magicRecoveredRegistry(registry,confirmed)
+    local next_registry,claimed={},{}
+    local changed=false
+    for i=1,3 do
+        local key=tostring(i)
+        local entry=registry[key]
+        local ip=confirmed[key]
+        if entry and magicMAC(entry.mac) and privateMagicIP(ip)==ip and ip and not claimed[ip] then
+            next_registry[key]={ip=ip,mac=entry.mac,last_ip=entry.last_ip or entry.ip}
+            claimed[ip]=true
+        end
+    end
+    for i=1,3 do
+        local key=tostring(i)
+        local entry=registry[key]
+        if entry then
+            if not next_registry[key] then
+                if entry.ip and claimed[entry.ip] then
+                    next_registry[key]={mac=entry.mac,last_ip=entry.last_ip or entry.ip}
+                else
+                    next_registry[key]=entry
+                    if entry.ip then claimed[entry.ip]=true end
+                end
+            end
+            if next_registry[key].ip~=entry.ip then changed=true else next_registry[key]=entry end
+        end
+    end
+    return changed and next_registry or nil
+end
+
+-- Called after a completed ordinary state read. Fast ARP recovery first; if
+-- there is no changed neighbor, a bounded, read-only parallel /24 sweep can
+-- discover changed addresses missing from the local neighbor cache.
+-- No discovery runs outside this page or overlaps user commands.
+function DigitalClock:_startMagicRecovery(force)
+    if not self:_magicVisible() or not self:_magicOnline() or self.magic_operation or self.magic_refresh
+        or self.magic_wizard or self.magic_tcp_poll or self.magic_udp or self.magic_poll then return false end
+    local route=magicSubnet()
+    if not route then return false end
+    local registry=self.magic_registry
+    local missing,by_mac={},{}
+    local wanted=0
+    for i=1,3 do
+        local key=tostring(i)
+        local entry=registry[key]
+        local mac=entry and magicMAC(entry.mac)
+        if mac and type(self.lights[i].on)~="boolean" then
+            missing[key]=mac;by_mac[mac]=key;wanted=wanted+1
+        end
+    end
+    if wanted==0 then return false end
+    local ok,socket=pcall(require,"socket")
+    if not ok or not socket or not socket.gettime then return false end
+    local started=socket.gettime()
+    local neighbors=magicARP(route)
+    local candidates,seen={},{}
+    local function add(ip)
+        if ip and privateMagicIP(ip)==ip and ip:sub(1,#route.prefix)==route.prefix and not seen[ip] then
+            candidates[#candidates+1]=ip;seen[ip]=true
+        end
+    end
+    for key,mac in pairs(missing) do
+        local ip=magicUniqueIP(neighbors,route,mac)
+        if ip and ip~=registry[key].ip then add(ip) end
+    end
+    local quick=#candidates>0
+    if not quick then
+        local stamp=self.magic_recovery_scan
+        if not force and stamp and stamp.iface==route.iface and stamp.prefix==route.prefix
+            and started>=stamp.time and started-stamp.time<180 then return false end
+        self.magic_recovery_scan={iface=route.iface,prefix=route.prefix,time=started}
+        for key,mac in pairs(missing) do
+            add(magicUniqueIP(neighbors,route,mac))
+            add(registry[key].ip);add(registry[key].last_ip)
+        end
+        for n=1,254 do add(route.prefix..n) end
+    end
+    -- Healthy controllers need not wait for the slow path. An explicit power
+    -- command can preempt this read-only pass using the existing coordinator.
+    self:_cancelMagicRead()
+    local jobs,confirmed,ambiguous={}, {}, {}
+    local cursor,active=0,0
+    local deadline=started+(quick and 4 or 60)
+    local callback
+    local function sameContext()
+        if self.magic_refresh~=callback or self.magic_registry~=registry or not self:_magicVisible()
+            or not self:_magicOnline() or self.magic_wizard or self.magic_operation then return false end
+        local current=magicSubnet()
+        return current and current.iface==route.iface and current.prefix==route.prefix
+    end
+    local function finish()
+        if not sameContext() then self:_cancelMagicRead();self:_queueMagicRead();return end
+        local final=magicARP(route)
+        for key,ip in pairs(confirmed) do
+            if ambiguous[key] or magicUniqueIP(final,route,missing[key])~=ip then confirmed[key]=nil end
+        end
+        local next_registry=magicRecoveredRegistry(registry,confirmed)
+        self:_cancelMagicRead()
+        if next_registry then
+            self.magic_registry=next_registry
+            self.scene=0
+            -- Resolve the states on the new mapping, without issuing commands.
+            self:_startMagicRefresh(true,true)
+        else
+            self:_queueMagicRead()
+        end
+    end
+    callback=function()
+        if self.magic_refresh~=callback then return end
+        if not sameContext() then self:_cancelMagicRead();self:_queueMagicRead();return end
+        local now=socket.gettime()
+        if now<started or now>=deadline then finish();return end
+        for idx,pending in pairs(jobs) do
+            local done,state=pollMagicQuery(pending.job)
+            if done then
+                closeMagicQuery(pending.job);jobs[idx]=nil;active=active-1
+                if state and state.model==0x33 then
+                    local current=magicARP(route)
+                    local mac=magicMAC(current[pending.ip])
+                    local key=mac and by_mac[mac]
+                    if key and magicUniqueIP(current,route,mac)==pending.ip then
+                        if confirmed[key] and confirmed[key]~=pending.ip then ambiguous[key]=true end
+                        confirmed[key]=pending.ip
+                    end
+                end
+            end
+        end
+        local count=0
+        for key in pairs(confirmed) do if not ambiguous[key] then count=count+1 end end
+        if count==wanted then finish();return end
+        -- Up to eight short nonblocking queries at once; no full-screen paints.
+        while active<8 and cursor<#candidates do
+            cursor=cursor+1
+            local ip=candidates[cursor]
+            local job=beginMagicQuery(ip,math.min(quick and 2.5 or 1.0,deadline-now))
+            if job then jobs[cursor]={job=job,ip=ip};active=active+1 end
+        end
+        if cursor>=#candidates and active==0 then finish();return end
+        UIManager:scheduleIn(0.05,callback)
+    end
+    self.magic_refresh=callback;self.magic_refresh_jobs=jobs
+    UIManager:scheduleIn(0.05,callback)
+    return true
+end
+
 -- Read-only recovery using known LAN neighbors. No blind reassociation.
 local function magicIPCandidate(registry,index,route,neighbors)
     local key=tostring(index)
@@ -3200,7 +3368,7 @@ function DigitalClock:_locateMagicIP(index)
     end
     local ok,why=validate()
     if not ok then notice((why or "Identidade não confirmada")..". Cadastro preservado.");return end
-    if candidate.ip==old.ip then notice("O IP cadastrado continua correto.");return end
+    if candidate.ip==old.ip then notice("O IP atual continua correto.");return end
     local ButtonDialog=require("ui/widget/buttondialog")
     local dialog
     local function close()
@@ -3208,7 +3376,7 @@ function DigitalClock:_locateMagicIP(index)
         self:_closeMagicWizard();self:_resetReturnTimer();return true
     end
     self:_cancelReturnTimer()
-    dialog=ButtonDialog:new{title=self.lights[index].name..": atualizar IP?\n"..old.ip.." → "..candidate.ip.."\nMAC preservado. Nenhuma fita será acionada.",
+    dialog=ButtonDialog:new{title=self.lights[index].name..": atualizar IP?\n"..(old.ip or old.last_ip or "Não localizado").." → "..candidate.ip.."\nMAC preservado. Nenhuma fita será acionada.",
         dismissable=false,width=math.floor(self.dimen.w*0.85),
         buttons={{{text="Cancelar",callback=function() if close() then self:_refreshMagicAfterInteraction() end end},{text="Confirmar",callback=function()
             if not close() then return end
@@ -3494,6 +3662,7 @@ function DigitalClock:_loadMagicScenes()
 end
 local function magicSceneRead(self,entry)
     if not entry or not magicMAC(entry.mac) then return nil,"Cadastro ou MAC ausente" end
+    if not entry.ip then return nil,"IP ainda não localizado" end
     local state,err=cooperativeMagicQuery(self,entry.ip,1.5)
     if not state or state.model~=0x33 then return nil,err or "Modelo não confirmado" end
     local identity,why=magicPowerIdentity(entry)
@@ -3866,12 +4035,12 @@ function DigitalClock:_showMagicWizard(results,route)
                 if not (clean['1'] and clean['2'] and clean['3']) then
                     finish();UIManager:show(InfoMessage:new{text='IP ou MAC duplicado. Cadastro anterior preservado.'});return
                 end
-                local old=self.magic_registry
+                local old=self.magic_registry_saved or self.magic_registry
                 if not self:_savePanelSettings('magic_registry_v1',clean) then
                     if self.persistence then pcall(self.persistence.saveSetting,self.persistence,'magic_registry_v1',old) end
                     finish();UIManager:show(InfoMessage:new{text='Falha ao salvar cadastro.'});return
                 end
-                self.magic_registry=clean;self.scene=0;self:_invalidateMagicStates()
+                self.magic_registry=clean;self.magic_registry_saved=clean;self.magic_recovery_scan=nil;self.scene=0;self:_invalidateMagicStates()
                 self.magic_status="Cadastro atualizado";self:_panelRedraw()
                 finish()
                 end)
@@ -3912,7 +4081,7 @@ function DigitalClock:_startMagicTCPScan()
     end
     for i=1,3 do
         local entry=self.magic_registry[tostring(i)]
-        if entry then add(entry.ip) end
+        if entry then add(entry.ip);add(entry.last_ip) end
     end
     local prior={}
     for ip in pairs(arp) do prior[#prior+1]=ip end
@@ -5424,7 +5593,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.16",870,710,121,36,19,false,"right")
+        label("V1.10.18",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -5520,7 +5689,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.16",870,710,121,36,19,false,"right")
+        text("V1.10.18",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -6322,7 +6491,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.16","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.18","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
