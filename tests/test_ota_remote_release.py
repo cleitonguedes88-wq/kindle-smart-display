@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import prepare_remote_release as remote
+from ota_transitions import set_digest, metadata
 
 
 def git(*args):
@@ -82,15 +83,26 @@ class RemoteReleaseTest(unittest.TestCase):
                     self.assertIn(("base_sha256=" + old_hash + "\n").encode(), manifest)
                     self.assertEqual(Path("ksd-main.lua").read_bytes(), old)
                     self.assertFalse((package / "ksd-manifest.sig").exists())
+                    alternative = (package/"ksd-transitions"/("a"*64+".txt")).read_bytes()
+                    self.assertEqual(metadata(alternative)["base_sha256"], "a"*64)
+                    self.assertEqual(metadata(alternative)["sha256"], new_hash)
+                    self.assertEqual(metadata(alternative)["sequence"], 16)
+                    approved_transitions = set_digest({"a"*64: alternative})
                     approved = hashlib.sha256(manifest).hexdigest()
                     signing = root / "signing"
                     signing.mkdir()
                     with patch.dict(os.environ, {
                         "RUNNER_TEMP": str(signing), "RELEASE_EXPIRES": str(now + 30*86400),
                         "APPROVED_MANIFEST_SHA256": approved,
+                        "APPROVED_TRANSITION_SHA256": approved_transitions,
                     }):
                         remote.main()
                     self.assertEqual((signing / "ksd-package" / "ksd-manifest.txt").read_bytes(), manifest)
+                    self.assertEqual((signing/"ksd-package"/"ksd-transitions"/("a"*64+".txt")).read_bytes(), alternative)
+                    with patch.dict(os.environ, {"APPROVED_MANIFEST_SHA256": approved,
+                                                  "APPROVED_TRANSITION_SHA256": "0"*64}):
+                        with self.assertRaisesRegex(ValueError, "approved transition set changed"):
+                            remote.main()
                     with patch.dict(os.environ, {"PAYLOAD_SHA256": "0"*64}):
                         with self.assertRaisesRegex(ValueError, "candidate digest"):
                             remote.main()
