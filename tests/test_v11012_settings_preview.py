@@ -191,8 +191,12 @@ G_reader_settings={readSetting=function()return {} end,isTrue=function()return f
 local ota_target
 local item={name="ksd_ota_validacao",path="plugins/ksd_ota_validacao.koplugin"}
 package.loaded.pluginloader={enabled_plugins={item},disabled_plugins={},loaded_plugins={ksd_ota_validacao=item}}
-package.loaded.ksd_ota_service_v1={ksd_revision="KSD-OTA-S2A-V1",check=function()ota_target.ota_calls=(ota_target.ota_calls or 0)+1 end}
-function DigitalClock:_maintenance1103(action)assert(action=="ota2");self.ota_maintenance=(self.ota_maintenance or 0)+1 end
+package.loaded.ksd_ota_service_v1={ksd_revision="KSD-OTA-S2A-V1",ksd_transition_revision=expected_transition and "KSD-OTA-S2B-V1" or nil,check=function()ota_target.ota_calls=(ota_target.ota_calls or 0)+1 end}
+function DigitalClock:_maintenance1103(action)
+    assert(action=="ota2" or (expected_transition and action=="ota3"))
+    if action=="ota2" then self.ota_maintenance=(self.ota_maintenance or 0)+1
+    else self.ota_maintenance2=(self.ota_maintenance2 or 0)+1 end
+end
 function DigitalClock:onTapClose()ota_target=self;self.panel_open=false;self.settings_menu=nil end
 function UIManager:scheduleIn(_,cb)cb()end
 
@@ -292,6 +296,12 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
     G_reader_settings.readSetting=function()return {ksd_ota_validacao=true} end
     tap(d,730,702);assert(d.ota_calls==2 and d.panel_open)
     G_reader_settings.readSetting=function()return {} end
+    if expected_transition then
+        package.loaded.ksd_ota_service_v1.ksd_transition_revision=nil
+        tap(d,730,702);assert(d.ota_calls==2 and d.ota_maintenance2==1 and not d.panel_open)
+        d.panel_open=true;cfg(d,6)
+        package.loaded.ksd_ota_service_v1.ksd_transition_revision="KSD-OTA-S2B-V1"
+    end
     package.loaded.ksd_ota_service_v1.ksd_revision=nil
     tap(d,730,702);assert(d.ota_calls==2 and d.ota_maintenance==1 and not d.panel_open)
     package.loaded.ksd_ota_service_v1.ksd_revision="KSD-OTA-S2A-V1"
@@ -305,6 +315,8 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
     print("OK "..wh[1].."x"..wh[2]..": settings preview, text bounds, unchanged other screens")
 end
 ''']
+version=tuple(map(int,re.search(r"V(\d+\.\d+\.\d+)",src.splitlines()[0]).group(1).split(".")))
+parts.insert(0,"local expected_transition="+("true" if version>=(1,10,20) else "false"))
 runner=next(shutil.which(x) for x in ("luajit","texlua","lua") if shutil.which(x))
 with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp)/"editorial.lua";p.write_text("\n".join(parts))
