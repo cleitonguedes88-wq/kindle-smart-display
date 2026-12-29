@@ -64,6 +64,8 @@ local function finish()
     end
 end
 function DigitalClock:_cancelMagicScan() end
+-- This suite isolates the original read pass; recovery has its own end-to-end harness.
+function DigitalClock:_startMagicRecovery() return false end
 function DigitalClock:_magicOnline() return self.online end
 function DigitalClock:_magicSceneStillMatches() return false end
 function DigitalClock:_panelRedraw() self.whole=(self.whole or 0)+1 end
