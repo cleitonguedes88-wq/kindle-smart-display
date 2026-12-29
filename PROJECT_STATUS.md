@@ -1,6 +1,6 @@
 # Registro de continuidade — Kindle Smart Display
 
-**Atualizado em:** 22/12/2026, horário de Brasília.  
+**Atualizado em:** 29/12/2026, horário de Brasília.  
 **Diretrizes operacionais:** [AGENTS.md](AGENTS.md).
 
 Este registro não substitui a verificação da versão instalada no Kindle e do manifesto atual no GitHub. Atualizar após cada aprovação, instalação, falha relevante ou mudança de escopo.
@@ -29,7 +29,8 @@ Este registro não substitui a verificação da versão instalada no Kindle e do
 | V1.10.13 | 47 | Tema opcional Natalino, segunda prévia aprovada; assinatura remota conferida e PR #89 integrado com 6/6 verificações. Publicada pelo OTA em 22/12/2026. Em resposta à solicitação conjunta de aprovação V1.10.14 e confirmação da instalação da V1.10.13, proprietário informou "Pronto"; testes físicos específicos de animação não medidos. |
 | V1.10.14 | 48 | Tema Réveillon aprovado e calendário festivo implementado, assinatura RSA remota validada, PR #92 integrado com 6/6 verificações. Disponível via OTA em 22/12/2026; instalação e validação física pendentes. |
 | V1.10.15 | 49 | 19 temas comemorativos, seletor agrupado e calendário anual. Assinatura protegida aprovada, PR #96 integrado após 6/6 verificações. Publicada via OTA em 22/12/2026; proprietário aprovou parcialmente e corrigiu a regra de calendário; sem confirmação física individual de todos os temas. |
-| V1.10.16 | 50 | Calendário corrigido, assinatura aprovada e 6/6 verificações GitHub. PR #99 integrado; disponível pelo OTA. Aguardando confirmação física. |
+| V1.10.16 | 50 | Calendário corrigido, assinatura aprovada e 6/6 verificações GitHub. PR #99 integrado; instalação confirmada por resposta do proprietário em 29/12/2026 após nova consulta OTA. | 
+| V1.10.18 | 51 | Recuperação automática de IP das fitas já cadastradas, inclusive com outra fita indisponível. Assinatura e integração aprovadas, PR #103 integrado, canal OTA conferido; aguarda confirmação física. A V1.10.17 de manutenção do OTA foi adiada e não foi publicada. |
 
 - Base OTA V1.10.4: SHA-256 `aa184f92a9fd28ae8da300cc57ce4b889c669c0faf0c76d917e77c9e1cb46eac`.
 - Candidato V1.10.5: commit `b4a3703b1f84aaccbd8f11af0b790719f859aa8e`; SHA-256 `a140fdb786dc6634543bcc0dcfdec9e390ec94969eef1893bc67dbf44c46e0e3`.
@@ -197,3 +198,14 @@ Assinatura [51182743591](https://github.com/cleitonguedes88-wq/kindle-smart-disp
 | 7. V2.0 | Publicar no canal OTA pessoal, não GitHub Releases. | Assinatura protegida, validações obrigatórias, aprovação e confirmação física. |
 
 Auditoria de 22/12: 33 pontos (seis falhas reproduzidas, outras observações de código, limitações e testes pendentes; não são 33 bugs confirmados). Duas reproduções usam aplicação atual; quatro usam referência arquivada do atualizador, a confirmar no aparelho. 39/39 suítes locais passaram; simulação não equivale a testes de hardware. Manter detalhamento de diagnóstico na conversa/memória do proprietário e não divulgar detalhes sensíveis nem datas privadas no repositório público. Verificar a versão instalada antes de avançar. Não prometer ausência absoluta de falhas. Não iniciar correções da etapa 2 antes da confirmação física do calendário e autorização de continuidade.
+
+
+## Recuperação da iluminação — V1.10.18 (29/12/2026)
+
+O proprietário relatou Mesa e Parede sem controle pelo Smart Display, apesar de conectadas via Magic Home; Cabeceira sem energia e deve conservar o cadastro. A busca local encontrou duas de três, mas o fluxo antigo não concluía a associação parcial. Localizar IP e o cadastro individual acusaram conflito com outra fita. Reprodução local do bloqueio duplo em V1.10.15 com endereços fictícios; a permutação exata dos endereços reais não foi inspecionada. Não divulgar IPs ou MACs privados. O proprietário confirmou a instalação V1.10.16 após nova consulta e autorizou prosseguir com a iluminação.
+
+Correção prioritária: recuperar IP de MAC já cadastrado ao consultar Iluminação, com verificação de vizinhança ARP única, resposta TCP de modelo confirmado e nova verificação antes de aplicar a mudança. Resolver as associações em conjunto em memória, manter cadastro/identidade/cenas persistidos originais e conservar MAC da fita offline mesmo que seu IP antigo esteja ocupado. Busca rápida de vizinhos e alternativa local /24 de até oito consultas simultâneas, limite de 60 s e intervalo de 180 s enquanto a página estiver aberta, cancelável ao sair/mudar rede ou por comando explícito. Nenhum comando de iluminação durante a descoberta, sem reenvio automático; controle de grupo mantém funcionamento parcial. O cadastro manual inicial global de três fitas novas não foi redesenhado; a recuperação dos MACs existentes não exige três disponíveis. Sem alterações visuais, no calendário ou na assinatura.
+
+Candidato `493e4e1fdd81fe393346cc0f006c1653470642fc`, SHA-256 `9b564d4d3422aefe7241888549d05ae3fb6a7f66b5dd3060c45779b128707a14`, 935380 bytes, OTA 51, base V1.10.16. [Solicitação #102](https://github.com/cleitonguedes88-wq/kindle-smart-display/issues/102), [assinatura protegida](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/52554928506) aprovada/concluída, RSA-3072 384 bytes `Verified OK` local. [PR #103](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/103), [6/6 verificações](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/52555898124), merge `6d694fa07ea988cf4860009da394daba24b6dfed`. Manifesto/payload/assinatura/chave pública em main conferidos pelos blobs Git. 40/40 suítes locais; regressão nova obrigatória e verificação de toda a bateria com LuaJIT aprovada no CI. Teste físico ainda necessário.
+
+Próximos testes: instalar V1.10.18 via Buscar atualizações; entrar em Iluminação e aguardar recuperação das duas fitas com Cabeceira desligada; testar Ligar todas/Desligar todas, estado individual e retorno da Cabeceira quando energizada. As cenas pré-existentes continuam a exigir três dispositivos confirmados, pendência de estabilidade funcional separada. Não confirmar instalação antes da resposta do proprietário. Manutenção OTA V1.10.17 anterior (execução #37) encerrada sem publicação; depois da iluminação, reavaliar o candidato OTA sobre a base instalada atual e versão/sequência novas. Retomar plano V2.0, sem novas funcionalidades.
