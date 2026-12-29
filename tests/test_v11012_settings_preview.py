@@ -41,6 +41,8 @@ local WEATHER_RETRY=300
 local WEATHER_CITY="São Paulo"
 local PAINTER_TEXT_LIMIT=32
 local UIManager={}
+local InfoMessage={new=function(_,v)return v end}
+function UIManager:show(v)assert(v.text)end
 local dirty={}
 function UIManager:setDirty(_,mode,region) dirty[#dirty+1]={mode=mode,region=region} end
 ''',section("local KSD_THEMES=","local function defaultPreferences()"),
@@ -189,7 +191,8 @@ G_reader_settings={readSetting=function()return {} end,isTrue=function()return f
 local ota_target
 local item={name="ksd_ota_validacao",path="plugins/ksd_ota_validacao.koplugin"}
 package.loaded.pluginloader={enabled_plugins={item},disabled_plugins={},loaded_plugins={ksd_ota_validacao=item}}
-package.loaded.ksd_ota_service_v1={check=function()ota_target.ota_calls=(ota_target.ota_calls or 0)+1 end}
+package.loaded.ksd_ota_service_v1={ksd_revision="KSD-OTA-S2A-V1",check=function()ota_target.ota_calls=(ota_target.ota_calls or 0)+1 end}
+function DigitalClock:_maintenance1103(action)assert(action=="ota2");self.ota_maintenance=(self.ota_maintenance or 0)+1 end
 function DigitalClock:onTapClose()ota_target=self;self.panel_open=false;self.settings_menu=nil end
 function UIManager:scheduleIn(_,cb)cb()end
 
@@ -281,6 +284,17 @@ for _,wh in ipairs({{1024,758},{758,560},{768,576},{1280,960}}) do
     -- Footer access and guarded OTA invocation are unchanged.
     cfg(d,6);click(c.menus.system);tap(d,950,731);assert(d.audit_calls==1)
     click(c.back);tap(d,730,702);assert(d.ota_calls==1 and not d.panel_open)
+    -- Explicit false is a valid KOReader enabled flag; explicit true remains blocked.
+    d.panel_open=true;cfg(d,6)
+    G_reader_settings.readSetting=function()return {ksd_ota_validacao=false} end
+    tap(d,730,702);assert(d.ota_calls==2 and not d.panel_open)
+    d.panel_open=true;cfg(d,6)
+    G_reader_settings.readSetting=function()return {ksd_ota_validacao=true} end
+    tap(d,730,702);assert(d.ota_calls==2 and d.panel_open)
+    G_reader_settings.readSetting=function()return {} end
+    package.loaded.ksd_ota_service_v1.ksd_revision=nil
+    tap(d,730,702);assert(d.ota_calls==2 and d.ota_maintenance==1 and not d.panel_open)
+    package.loaded.ksd_ota_service_v1.ksd_revision="KSD-OTA-S2A-V1"
     d.panel_open=true;cfg(d,6);d.preview.theme="editorial"
     click(SETTINGS_LAYOUT.theme);assert(d.theme_picker)
     tap(d,512,672);assert(not d.theme_picker)
