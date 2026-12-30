@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.28 (base V1.10.27; bounded painter resources, stage 4B).
+-- Kindle Smart Display — V1.10.29 (base V1.10.28; avoid unused status probes, stage 4C).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -5944,19 +5944,24 @@ function DigitalClock:_refreshTimedPage(now)
     self:_dirtyTimedRegion(0,0,1024,(self.page==3 or self.page==4 or self.page==5) and (self.preview.theme and self.preview.theme~="editorial") and 81 or 66)
 end
 
-function DigitalClock:_clockStatusKeys(now)
-    local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
-    local charge=ok and tonumber(capacity) and capacity.."%" or "—"
+function DigitalClock:_clockStatusKeys(now,weather_only)
     local connected=self:_wifiConnected()
-    local header=charge..":"..tostring(connected==true)
+    local header
+    if not weather_only then
+        local ok,capacity=pcall(function() return self.powerd:getCapacity() end)
+        local charge=ok and tonumber(capacity) and capacity.."%" or "—"
+        header=charge..":"..tostring(connected==true)
+    end
     local stamp=self.forecast_stamp
     local note=tostring(stamp)..":"..tostring(self:_weatherPresentationStale(now,connected))
     return header,note
 end
 function DigitalClock:_refreshClockStatus(now)
-    local header,note=self:_clockStatusKeys(now)
-    -- Classic no longer has a battery/Wi-Fi header. Weather still refreshes.
-    if self:_themeSpec().id=="editorial" and self.visual_header_key~=header then
+    -- Classic and festive clocks do not show a battery/Wi-Fi header.
+    -- Keep the independent battery warning and weather refresh unchanged.
+    local editorial=self:_themeSpec().id=="editorial"
+    local header,note=self:_clockStatusKeys(now,not editorial)
+    if editorial and self.visual_header_key~=header then
         local sx,sy=self.dimen.w/1024,self.dimen.h/758
         local x0=math.floor(800*sx)
         UIManager:setDirty(self,"ui",Geom:new{x=(self.dimen.x or 0)+x0,y=self.dimen.y or 0,w=self.dimen.w-x0,h=math.ceil(60*sy)})
@@ -6812,7 +6817,17 @@ function DigitalClock:_paintDisplay(bb,x,y)
     end
     local f=self.forecast or {hourly={},daily={}}
     local c=f.current or {}
-    local stale=self:_weatherPresentationStale(os.time(),self:_wifiConnected())
+    -- Sample once on demand within this paint, including nil/unknown.
+    -- Never retain the observation across paints or use it for commands.
+    local sampled,online=false,nil
+    local function connected()
+        if not sampled then online=self:_wifiConnected();sampled=true end
+        return online
+    end
+    local stale
+    if not self.settings_open and (self.page==1 or self.page==3 or self.page==4) then
+        stale=self:_weatherPresentationStale(os.time(),connected())
+    end
     local function weatherNote(x,y,w)
         local msg
         if not self.forecast_stamp then msg="Aguardando previsão"
@@ -6944,7 +6959,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         local function state(k) return self.preview[k] and "Ativado" or "Desativado" end
         if menu=="system" then
             local wifi=self:_wifiState()
-            local status=wifi==nil and "Indisponível" or wifi and (self:_wifiConnected()==false and "Sem conexão" or "Conectado") or (self.preview.wifi and (self.wifi_waits or 0)>0 and "Conectando..." or "Desativado")
+            local status=wifi==nil and "Indisponível" or wifi and (connected()==false and "Sem conexão" or "Conectado") or (self.preview.wifi and (self.wifi_waits or 0)>0 and "Conectando..." or "Desativado")
             local b=cs.toggles.wifi
             toggle(b.x,b.y,b.w,b.h,"Wi-Fi",status,wifi==nil and self.preview.wifi or wifi,"wifi")
             local b=cs.toggles.eco
@@ -7001,12 +7016,12 @@ function DigitalClock:_paintDisplay(bb,x,y)
         end
         rect(27,676,970,2,rule)
         local status=(self.preferences_unsaved or not self.persistence) and self:_preferencesStatus()
-            or "Bateria: "..battery().." · Wi-Fi "..(self:_wifiConnected()==true and "conectado" or "offline")
+            or "Bateria: "..battery().." · Wi-Fi "..(connected()==true and "conectado" or "offline")
         label(status,34,710,391,36,18,false,"left")
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.28",870,710,121,36,19,false,"right")
+        label("V1.10.29",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -7041,7 +7056,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
                 local state=self:_wifiState()
                 if state~=nil then on=state;status=state and "Ativado" or "Desativado" end
                 if state==nil then status="Indisponível"
-                elseif state and self:_wifiConnected()==false then status="Sem conexão"
+                elseif state and connected()==false then status="Sem conexão"
                 elseif state then status="Conectado"
                 elseif self.preview.wifi and (self.wifi_waits or 0)>0 then status="Conectando..." end
             elseif k=="alerts" then status=self:_alertStatus() end
@@ -7097,12 +7112,12 @@ function DigitalClock:_paintDisplay(bb,x,y)
         end
         line(34,703,957)
         local status=(self.preferences_unsaved or not self.persistence) and self:_preferencesStatus()
-            or "Bateria: "..battery().." · Wi-Fi "..(self:_wifiConnected()==true and "conectado" or "offline")
+            or "Bateria: "..battery().." · Wi-Fi "..(connected()==true and "conectado" or "offline")
         text(status,34,710,391,36,18,false,"left")
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.28",870,710,121,36,19,false,"right")
+        text("V1.10.29",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -7112,7 +7127,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
             frame(874,24,35,20,3);rect(910,30,3,8)
             if percent then rect(878,28,27*math.max(0,math.min(100,percent))/100,12) end
             text(charge,920,12,71,43,24,false,"right")
-            if self:_wifiConnected()~=true then rect(814,34,37,2) end
+            if connected()~=true then rect(814,34,37,2) end
             -- Editorial cover: real time/date, forecast and alerts only.
             -- The supplied reference uses a large unboxed left-aligned clock.
             local bounds=theme.clock
@@ -7492,7 +7507,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         local btn=m.refresh
         icon("ksd_refresh",btn.x+(btn.w-28)/2,btn.y+(btn.h-28)/2,28,false,self.weather_pid and 6 or 0)
         local status
-        if not self.preview.wifi or self:_wifiConnected()==false or self.weather_refresh_error=="Sem conexão Wi-Fi" then status="Sem Wi-Fi"
+        if not self.preview.wifi or connected()==false or self.weather_refresh_error=="Sem conexão Wi-Fi" then status="Sem Wi-Fi"
         elseif self.weather_pid then status="Atualizando..."
         elseif self.weather_refresh_error=="Falha na consulta" then status="Falha no clima"
         elseif self.weather_refresh_error then status="Indisponível"
@@ -7905,7 +7920,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.28","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.29","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
