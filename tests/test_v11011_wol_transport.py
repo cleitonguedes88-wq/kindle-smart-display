@@ -78,7 +78,6 @@ function DigitalClock:_themeSpec() return {id=self.preview.theme or "classic"} e
 function DigitalClock:_panelRedraw() dirty=dirty+1 end
 function DigitalClock:_resetReturnTimer() end
 function DigitalClock:_cancelReturnTimer() end
-function DigitalClock:_savePanelSettings(k,v) assert(k=="wol_device_v1");storage[k]=v;return not fail end
 function DigitalClock:_handleMagicControlsTap() return false end
 function DigitalClock:_magicVisible() return false end
 function DigitalClock:_cancelMagicScan() end
@@ -86,11 +85,11 @@ function DigitalClock:_cancelMagicRefresh() end
 function DigitalClock:_updateNightTheme() return false end
 local function make()
     local d=setmetatable({panel_open=true,page=5,settings_open=false,dimen={w=1024,h=758},preview={wifi=true,brightness_auto=false,theme="classic"},
-      persistence={readSetting=function(_,k) return storage[k] end,saveSetting=function(_,k,v) storage[k]=v end}},{__index=DigitalClock})
+      persistence={readSetting=function(_,k) return storage[k] end,saveSetting=function(_,k,v) assert(k=="wol_device_v1");storage[k]=v end,flush=function()return not fail end}},{__index=DigitalClock})
     d:_loadWolDevice()
     return d
 end
-''',extract("magicMAC",True),extract("privateMagicIP",True),source[start:end],layout,extract("onPanelTap"),extract("onPanelSwipe")]
+''',extract("magicMAC",True),extract("privateMagicIP",True),extract("_savePanelSettings"),source[start:end],layout,extract("onPanelTap"),extract("onPanelSwipe")]
 parts.append(r'''
 -- Test-only invented MAC, never a real user's identifier.
 local mac="02:12:34:56:78:90"
