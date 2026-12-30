@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.23 (base V1.10.22; local LED continuity, stage 3B).
+-- Kindle Smart Display — V1.10.24 (base V1.10.23; preference and submenu continuity, stage 3C).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -2894,7 +2894,12 @@ function DigitalClock:_loadPanelPreferences()
         return
     end
     local valid,dates=pcall(store.readSetting,store,"festive_birthdays")
-    if valid then self.birthdays=birthdaySettings(dates) end
+    if valid then self.birthdays=birthdaySettings(dates)
+    else
+        -- Keep known preferences, but do not overwrite an unread private record.
+        logger.warn("Kindle Smart Display: birthday settings read failed")
+        self.persistence=nil
+    end
     if type(saved) ~= "table" then return end
     self.normal_theme=normalTheme(saved.theme)
     self.preview.theme=self.normal_theme
@@ -2917,12 +2922,32 @@ function DigitalClock:_loadPanelPreferences()
 end
 
 function DigitalClock:_savePanelSettings(key, value)
-    if not self.persistence then return false end
+    local store=self.persistence
+    if not store then return false end
+    -- LuaSettings stages the value in memory before flushing the entire store.
+    -- Never let a failed write become part of a later, unrelated successful flush.
+    local read_ok,previous=pcall(store.readSetting,store,key)
+    if not read_ok then
+        logger.warn("Kindle Smart Display: save skipped; previous setting unreadable")
+        return false
+    end
     local ok, err = pcall(function()
-        assert(self.persistence:saveSetting(key, value)~=false, "saveSetting failed")
-        assert(self.persistence:flush()~=false, "flush failed")
+        assert(store:saveSetting(key,value)~=false,"saveSetting failed")
+        assert(store:flush()~=false,"flush failed")
     end)
-    if not ok then logger.warn("Kindle Smart Display: save failed", err) end
+    if not ok then
+        logger.warn("Kindle Smart Display: save failed",err)
+        local restored=pcall(function()
+            assert(store:saveSetting(key,previous)~=false,"restore failed")
+            assert(store:readSetting(key)==previous,"restore unconfirmed")
+        end)
+        -- If the in-memory rollback cannot be confirmed, stop using this store.
+        -- Do not flush during rollback: disk durability after a failure is unknown.
+        if not restored then
+            self.persistence=nil
+            logger.warn("Kindle Smart Display: settings store disabled after failed restoration")
+        end
+    end
     return ok
 end
 
@@ -2960,8 +2985,11 @@ function DigitalClock:_closeBirthdayDialog()
     if dialog then UIManager:close(dialog) end
 end
 function DigitalClock:_showBirthdayDialog(id)
-    if self.birthday_dialog or not themeSpec(id).birthday then return end
-    local InputDialog=require("ui/widget/inputdialog")
+    if self.birthday_dialog or not self.panel_open or self.return_suspended
+        or not self.settings_open or not self.theme_picker or not self.festive_picker
+        or not themeSpec(id).birthday then return end
+    local ok,InputDialog=pcall(require,"ui/widget/inputdialog")
+    if not ok then UIManager:show(InfoMessage:new{text="Editor de data indisponível.",timeout=4});return end
     local b=self.birthdays and self.birthdays[id]
     local dialog
     local function finish()
@@ -2970,7 +2998,8 @@ function DigitalClock:_showBirthdayDialog(id)
         self:_resetReturnTimer();self:_panelRedraw(true)
     end
     local function save(value)
-        if self.birthday_dialog~=dialog or not self.panel_open or self.return_suspended then return end
+        if self.birthday_dialog~=dialog or not self.panel_open or self.return_suspended
+            or not self.settings_open or not self.theme_picker or not self.festive_picker then return end
         if not self:_saveBirthday(id,value) then
             UIManager:show(InfoMessage:new{text="Falha ao salvar a data local.",timeout=4});return
         end
@@ -2988,6 +3017,16 @@ function DigitalClock:_showBirthdayDialog(id)
                 save(date)
             end}}},
     }
+    local original=dialog.onCloseWidget
+    dialog.onCloseWidget=function(widget,...)
+        if self.birthday_dialog==dialog then
+            self.birthday_dialog=nil
+            if self.panel_open and not self.return_suspended then
+                self:_resetReturnTimer();self:_panelRedraw(true)
+            end
+        end
+        if original then return original(widget,...) end
+    end
     self.birthday_dialog=dialog
     self:_cancelReturnTimer()
     UIManager:show(dialog);dialog:onShowKeyboard()
@@ -3914,11 +3953,7 @@ function DigitalClock:_saveMagicRegistry(index,entry)
         end
     end
     next_registry[tostring(index)]=entry
-    if not self:_savePanelSettings("magic_registry_v1",next_registry) then
-        -- Avoid leaving a failed write in the settings object's in-memory table.
-        if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"magic_registry_v1",old) end
-        return false
-    end
+    if not self:_savePanelSettings("magic_registry_v1",next_registry) then return false end
     self.magic_registry=next_registry;self.magic_registry_saved=next_registry
     self.magic_recovery_scan=nil
     return true
@@ -4173,15 +4208,11 @@ function DigitalClock:_cancelWolDialog()
 end
 
 function DigitalClock:_saveWolDevice(entry)
-    local old=self.wol_device
     if entry~=nil then
         entry=cleanWolDevice(entry)
         if not entry then return false end
     end
-    if not self:_savePanelSettings("wol_device_v1",entry or {}) then
-        if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"wol_device_v1",old or {}) end
-        return false
-    end
+    if not self:_savePanelSettings("wol_device_v1",entry or {}) then return false end
     self:_cancelWolMonitor()
     self.wol_device=entry
     self.wol_boot_start=nil
@@ -4943,9 +4974,7 @@ function DigitalClock:_captureMagicSceneBody(index)
     next_scenes[tostring(index)]=captured
     next_scenes=cleanMagicScenes(next_scenes)
     if not next_scenes[tostring(index)] then self:_magicSceneNotice("Cadastro inválido. Cena anterior preservada.");return end
-    local old=self.magic_scenes
     if not self:_savePanelSettings("magic_scenes_v1",next_scenes) then
-        if self.persistence then pcall(self.persistence.saveSetting,self.persistence,"magic_scenes_v1",old) end
         self:_magicSceneNotice("Falha ao salvar cena.");return
     end
     self.magic_scenes=next_scenes;self.scene=index;self.magic_status="Cena salva · 3/3"
@@ -5270,9 +5299,7 @@ function DigitalClock:_showMagicWizard(results,route)
                 if not (clean['1'] and clean['2'] and clean['3']) then
                     finish();UIManager:show(InfoMessage:new{text='IP ou MAC duplicado. Cadastro anterior preservado.'});return
                 end
-                local old=self.magic_registry_saved or self.magic_registry
                 if not self:_savePanelSettings('magic_registry_v1',clean) then
-                    if self.persistence then pcall(self.persistence.saveSetting,self.persistence,'magic_registry_v1',old) end
                     finish();UIManager:show(InfoMessage:new{text='Falha ao salvar cadastro.'});return
                 end
                 self.magic_registry=clean;self.magic_registry_saved=clean;self.magic_recovery_scan=nil;self.scene=0;self:_invalidateMagicStates()
@@ -6890,7 +6917,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.23",870,710,121,36,19,false,"right")
+        label("V1.10.24",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -6986,7 +7013,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.23",870,710,121,36,19,false,"right")
+        text("V1.10.24",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -7544,8 +7571,8 @@ function DigitalClock:_panelRedraw(force_full)
 end
 function DigitalClock:onPanelSwipe(_,ges)
     if not self.panel_open then return end
+    if self.return_suspended or self.birthday_dialog or self.wol_dialog or self.magic_wizard or self.magic_controls then return true end
     if self.preview and self.preview.brightness_auto then self:_brightnessActivity() end
-    if self.magic_controls or self.wol_dialog then return true end
     local was_visible=self:_magicVisible()
     ges=ges or _;local dir=ges and ges.direction
     self.wol_menu_open=nil
@@ -7582,9 +7609,10 @@ function DigitalClock:onPanelSwipe(_,ges)
     self:_panelRedraw();return true
 end
 function DigitalClock:onPanelHold()
+    if not self.panel_open then return end
+    if self.return_suspended or self.birthday_dialog or self.wol_dialog or self.magic_wizard or self.magic_controls then return true end
     if self.preview and self.preview.brightness_auto then self:_brightnessActivity() end
-    if self.magic_controls or self.wol_dialog then return true end
-    if self.panel_open then return self:onTapClose() end
+    return self:onTapClose()
 end
 -- Manual, read-only local audit. The version label is the entry point, so
 -- the approved settings layout is not changed. No file contents leave this device.
@@ -7788,7 +7816,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.23","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.24","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -7912,6 +7940,8 @@ end
 
 function DigitalClock:onPanelTap(_,ges)
     if not self.panel_open then return end
+    if self.return_suspended or self.birthday_dialog or self.wol_dialog
+        or (self.magic_wizard and not self.magic_controls) then return true end
     ges=ges or _;if not ges or not ges.pos then return true end
     if self.preview and self.preview.brightness_auto then self:_brightnessActivity() end
     local x=(ges.pos.x-(self.dimen.x or 0))*1024/self.dimen.w
