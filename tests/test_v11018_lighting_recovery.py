@@ -17,6 +17,13 @@ function UIManager:scheduleIn(delay,cb) queue[cb]=now+delay end
 function UIManager:unschedule(cb) queue[cb]=nil end
 local function magicSubnet() return route end
 local function magicARP() return arp end
+-- Mock the selected kernel route; the dedicated continuity regression executes
+-- the actual route comparison and cancellation paths.
+function DigitalClock:_magicRoute() return magicSubnet() end
+function DigitalClock:_magicRouteMatches(old)
+    local current=magicSubnet()
+    return old and current and current.iface==old.iface and current.prefix==old.prefix
+end
 function DigitalClock:_magicOnline() return online end
 function DigitalClock:_cancelMagicScan() end
 function DigitalClock:_magicSceneStillMatches() return false end

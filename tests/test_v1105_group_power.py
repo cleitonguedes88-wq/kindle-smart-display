@@ -15,6 +15,13 @@ function UIManager:scheduleIn(delay,cb) queue[cb]=now+delay end
 function UIManager:unschedule(cb) queue[cb]=nil end
 function DigitalClock:_magicVisible() return self.visible end
 function DigitalClock:_magicOnline() return self.online end
+function DigitalClock:_magicRoute() return {iface="wlan0",prefix="192.168.99."} end
+function DigitalClock:_magicRouteMatches(old)
+    local current=self:_magicRoute()
+    return old and current.iface==old.iface and current.prefix==old.prefix
+end
+local function ip(i) return "192.168.99."..tostring(10+i) end
+function DigitalClock:_queueMagicRead(delay) self.read_scheduled=delay end
 function DigitalClock:_resetReturnTimer() end
 function DigitalClock:_panelRedraw() end
 function DigitalClock:_redrawMagicReadings() end
@@ -70,56 +77,56 @@ for name in ("_controlMagicGroupBody","_controlMagicGroup"):
 parts.append(r'''
 local function make(on)
     queue,now,devices,writes,reads={},0,{},{},{}
-    for i=1,3 do devices[tostring(i)]={on=on} end
+    for i=1,3 do devices[ip(i)]={on=on} end
     return setmetatable({visible=true,online=true,scene=2,lights={{name="Cabeceira"},{name="Mesa"},{name="Parede"}},magic_registry={
-        ["1"]={ip="1",mac="A"},["2"]={ip="2",mac="B"},["3"]={ip="3",mac="C"}}},{__index=DigitalClock})
+        ["1"]={ip=ip(1),mac="A"},["2"]={ip=ip(2),mac="B"},["3"]={ip=ip(3),mac="C"}}},{__index=DigitalClock})
 end
 local function run(d,action)
     d:_controlMagicGroup(action);finish()
     assert(not d.magic_operation and d.refreshed and not d.notice)
 end
 local d=make(false)
-devices["1"].offline=true
+devices[ip(1)].offline=true
 for i=2,3 do d.lights[i].magic_state={};d.lights[i].on=false end
 d.magic_refresh=true
 run(d,"on")
-assert(d.read_cancelled and #writes==2 and writes[1].ip=="2" and writes[2].ip=="3")
-assert(devices["2"].on and devices["3"].on and d.lights[1].on==nil and d.lights[2].on and d.lights[3].on)
+assert(d.read_cancelled and #writes==2 and writes[1].ip==ip(2) and writes[2].ip==ip(3))
+assert(devices[ip(2)].on and devices[ip(3)].on and d.lights[1].on==nil and d.lights[2].on and d.lights[3].on)
 assert(d.magic_status:find("2/3 confirmadas",1,true) and d.scene==0)
 -- Both directions, even without a cached state.
-d=make(true);devices["1"].offline=true;run(d,"off")
-assert(#writes==2 and not devices["2"].on and not devices["3"].on)
+d=make(true);devices[ip(1)].offline=true;run(d,"off")
+assert(#writes==2 and not devices[ip(2)].on and not devices[ip(3)].on)
 -- Missing registration or unsafe identity only blocks that endpoint.
 d=make(false);d.magic_registry["1"]=nil;run(d,"on");assert(#writes==2)
-d=make(false);devices["1"].badmac=true;run(d,"on");assert(#writes==2 and d.lights[1].on==nil)
-d=make(false);devices["2"].model=0x99;run(d,"on");assert(#writes==2 and d.lights[2].on==nil)
+d=make(false);devices[ip(1)].badmac=true;run(d,"on");assert(#writes==2 and d.lights[1].on==nil)
+d=make(false);devices[ip(2)].model=0x99;run(d,"on");assert(#writes==2 and d.lights[2].on==nil)
 -- Failed write verification does not prevent the next strip, and never resends.
-d=make(false);devices["1"].nochange=true;run(d,"on")
+d=make(false);devices[ip(1)].nochange=true;run(d,"on")
 assert(#writes==3 and d.lights[1].on==false and d.lights[2].on and d.lights[3].on)
-d=make(false);devices["1"].dropafter=true;run(d,"on")
+d=make(false);devices[ip(1)].dropafter=true;run(d,"on")
 assert(#writes==3 and d.lights[1].on==nil and d.lights[2].on and d.lights[3].on)
 -- If transport is ambiguous but target state is verified, count confirmed state.
-d=make(false);devices["1"].senderr=true;run(d,"on")
+d=make(false);devices[ip(1)].senderr=true;run(d,"on")
 assert(#writes==3 and d.magic_status=="Todas ligadas · 3/3")
 -- Already in target state: no write, but independently verified.
 d=make(true);run(d,"on");assert(#writes==0 and d.magic_status=="Todas ligadas · 3/3")
-d=make(false);for i=1,3 do devices[tostring(i)].offline=true end
+d=make(false);for i=1,3 do devices[ip(i)].offline=true end
 run(d,"on");assert(#writes==0 and d.magic_status:find("0/3 confirmadas",1,true))
 -- Intentional cancellation is operation-wide, not a device failure.
 for _,cancel in ipairs({"wifi","page","registry"}) do
     d=make(false);d:_controlMagicGroup("on")
     while #writes==0 do advance() end
     if cancel=="wifi" then d.online=false elseif cancel=="page" then d.visible=false
-    else d.magic_registry["3"]={ip="3",mac="other"} end
+    else d.magic_registry["3"]={ip=ip(3),mac="other"} end
     finish();assert(#writes==1 and not d.magic_operation and not d.refreshed)
 end
 -- Authorization rechecks identity immediately before the actual send.
 d=make(false);d:_controlMagicGroup("on");advance();advance()
-devices["1"].badmac=true
-finish();assert(#writes==2 and writes[1].ip=="2" and d.lights[1].on==nil)
+devices[ip(1)].badmac=true
+finish();assert(#writes==2 and writes[1].ip==ip(2) and d.lights[1].on==nil)
 -- No duplicate commands queued and no preemption of registration.
 d=make(false);d:_controlMagicGroup("on");d:_controlMagicGroup("off");finish()
-assert(#writes==3 and devices["1"].on and devices["2"].on and devices["3"].on)
+assert(#writes==3 and devices[ip(1)].on and devices[ip(2)].on and devices[ip(3)].on)
 d=make(false);d.magic_wizard=true;d:_controlMagicGroup("on");assert(#writes==0 and d.notice and not d.magic_operation)
 d=make(false);d:_controlMagicGroup("toggle");assert(not d.magic_operation)
 print("OK: group power regression scenarios")
