@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.27 (base V1.10.26; lossless festive art packing, stage 4A).
+-- Kindle Smart Display — V1.10.28 (base V1.10.27; bounded painter resources, stage 4B).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -318,10 +318,19 @@ end
 
 function DigitalClock:_getDateString()
     local now = os.date("*t")
+    -- One civil-day snapshot; always observe today's local date, even after
+    -- time correction, timezone change or resume. No extra timer or I/O.
+    local cached=self.visual_date_cache
+    if cached and cached.year==now.year and cached.month==now.month
+        and cached.day==now.day and cached.wday==now.wday then
+        return cached.text,cached.icon
+    end
     local holiday = holidayName(now)
     local text = string.format("%s, %d de %s de %d", WEEKDAYS[now.wday], now.day, MONTHS[now.month], now.year)
     if holiday then text = text .. "\nFeriado: " .. holiday end
-    return text, holiday and "holiday" or "calendar"
+    local icon=holiday and "holiday" or "calendar"
+    self.visual_date_cache={year=now.year,month=now.month,day=now.day,wday=now.wday,text=text,icon=icon}
+    return text,icon
 end
 
 function DigitalClock:_pauseAutoSuspend()
@@ -5866,6 +5875,7 @@ end
 function DigitalClock:_clearPainterCache()
     local cache=self.visual_painter_cache
     self.visual_painter_cache=nil
+    self.visual_date_cache=nil
     if not cache then return end
     for _,entry in pairs(cache.texts) do entry.widget:free() end
     for _,glyph in pairs(cache.digits or {}) do glyph:free() end
@@ -6673,13 +6683,24 @@ local function festiveSpans(packed,draw)
         draw(a*64+b,c*4+math.floor(d/16),(d%16)*256+e*4+math.floor(f/16),f%16)
     end
 end
+local function festivePalette()
+    local colors={}
+    for shade=0,15 do colors[shade]=panelGray(shade) end
+    return colors
+end
 local function paintFestiveArt(bb,ox,oy,w,h,cache,phase,rect,theme_id)
     phase=phase==1 and 1 or 0
     local packed=(ADDITIONAL_FESTIVE_ART[theme_id] or (theme_id=="reveillon" and NEW_YEAR_ART or FESTIVE_ART))[phase]
     local art_key=(theme_id or "natalino")..":"..phase
     local sx,sy=w/1024,h/758
     local art_h=math.max(1,math.floor(108*sy))
-    -- Cache at most two compact BB8 strips. No repeated decoding on each tick.
+    -- At most two strips, even if the caller changes theme/size without first
+    -- resetting the painter. Release obsolete buffers before allocation.
+    if cache.festive_art_theme~=theme_id or cache.festive_art_w~=w or cache.festive_art_h~=h then
+        for _,old in pairs(cache.festive_art or {}) do old:free() end
+        cache.festive_art={};cache.festive_art_failed=nil
+        cache.festive_art_theme,cache.festive_art_w,cache.festive_art_h=theme_id,w,h
+    end
     cache.festive_art=cache.festive_art or {}
     local strip=cache.festive_art[art_key]
     if not strip and not cache.festive_art_failed and Blitbuffer.new and Blitbuffer.TYPE_BB8 then
@@ -6687,11 +6708,11 @@ local function paintFestiveArt(bb,ox,oy,w,h,cache,phase,rect,theme_id)
         local ok=pcall(function()
             created=Blitbuffer.new(w,art_h,Blitbuffer.TYPE_BB8)
             created:fill(Blitbuffer.COLOR_WHITE)
-            local palette={[0]=panelGray(0),[4]=panelGray(4),[7]=panelGray(7)}
+            local palette=festivePalette()
             festiveSpans(packed,function(x,y,rw,shade)
                 local x0,y0=math.floor(x*sx),math.floor(y*sy)
                 local x1,y1=math.floor((x+rw)*sx),math.floor((y+1)*sy)
-                if x1>x0 and y1>y0 then created:paintRect(x0,y0,x1-x0,y1-y0,palette[shade] or panelGray(shade)) end
+                if x1>x0 and y1>y0 then created:paintRect(x0,y0,x1-x0,y1-y0,palette[shade]) end
             end)
         end)
         if ok and created then
@@ -6704,7 +6725,8 @@ local function paintFestiveArt(bb,ox,oy,w,h,cache,phase,rect,theme_id)
     if strip then bb:blitFrom(strip,ox,oy,0,0,w,art_h)
     else
         -- Compatibility fallback; preserve the shape even without BB8 support.
-        festiveSpans(packed,function(x,y,rw,shade) rect(x,y,rw,1,panelGray(shade)) end)
+        local palette=festivePalette()
+        festiveSpans(packed,function(x,y,rw,shade) rect(x,y,rw,1,palette[shade]) end)
     end
 end
 
@@ -6721,17 +6743,21 @@ local function paintFestiveMini(id,x,y,rect,bb,ox,oy,w,h,cache)
         local ok=pcall(function()
             created=Blitbuffer.new(bw,bh,Blitbuffer.TYPE_BB8)
             created:fill(Blitbuffer.COLOR_WHITE)
+            local palette=festivePalette()
             festiveSpans(packed,function(rx,ry,rw,shade)
                 local x0,y0=math.floor((x+rx)*sx)-bx,math.floor((y+ry)*sy)-by
                 local x1,y1=math.floor((x+rx+rw)*sx)-bx,math.floor((y+ry+1)*sy)-by
-                if x1>x0 and y1>y0 then created:paintRect(x0,y0,x1-x0,y1-y0,panelGray(shade)) end
+                if x1>x0 and y1>y0 then created:paintRect(x0,y0,x1-x0,y1-y0,palette[shade]) end
             end)
         end)
         if ok and created then entry=created;cache.festive_mini[id]=entry
         else if created then created:free() end;cache.festive_mini_failed=true end
     end
     if entry then bb:blitFrom(entry,ox+bx,oy+by,0,0,bw,bh)
-    else festiveSpans(packed,function(rx,ry,rw,shade)rect(x+rx,y+ry,rw,1,panelGray(shade)) end) end
+    else
+        local palette=festivePalette()
+        festiveSpans(packed,function(rx,ry,rw,shade)rect(x+rx,y+ry,rw,1,palette[shade]) end)
+    end
 end
 function DigitalClock:_paintDisplay(bb,x,y)
     if not self.panel_open or not self[1] then return end
@@ -6980,7 +7006,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.27",870,710,121,36,19,false,"right")
+        label("V1.10.28",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -7076,7 +7102,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.27",870,710,121,36,19,false,"right")
+        text("V1.10.28",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -7879,7 +7905,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.27","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.28","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
