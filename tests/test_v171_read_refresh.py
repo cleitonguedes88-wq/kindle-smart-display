@@ -38,7 +38,7 @@ local function closeMagicQuery(job) if job then job.closed=true end end
 local function pollMagicQuery(job)
     assert(not job.closed)
     job.count=job.count+1
-    if job.ip=="offline" then
+    if job.ip=="192.168.99.10" then
         if now>=job.deadline then closeMagicQuery(job);return true,nil,"Tempo limite atingido" end
         return false
     end
@@ -67,6 +67,11 @@ function DigitalClock:_cancelMagicScan() end
 -- This suite isolates the original read pass; recovery has its own end-to-end harness.
 function DigitalClock:_startMagicRecovery() return false end
 function DigitalClock:_magicOnline() return self.online end
+function DigitalClock:_magicRoute() return {iface="wlan0",prefix="192.168.99."} end
+function DigitalClock:_magicRouteMatches(old)
+    local current=self:_magicRoute()
+    return old and current.iface==old.iface and current.prefix==old.prefix
+end
 function DigitalClock:_magicSceneStillMatches() return false end
 function DigitalClock:_panelRedraw() self.whole=(self.whole or 0)+1 end
 function DigitalClock:_resetReturnTimer() end
@@ -87,7 +92,7 @@ local function make()
     now,queue,dirty,created=0,{},{},{}
     return setmetatable({panel_open=true,page=2,settings_open=false,online=true,
         scene=0,dimen={x=0,y=0,w=1024,h=758},lights={{},{},{}},
-        magic_registry={["1"]={ip="offline",mac="a"},["2"]={ip="online",mac="b"},["3"]={ip="online",mac="c"}}},
+        magic_registry={["1"]={ip="192.168.99.10",mac="a"},["2"]={ip="192.168.99.11",mac="b"},["3"]={ip="192.168.99.12",mac="c"}}},
         {__index=DigitalClock})
 end
 local d=make()
@@ -129,7 +134,7 @@ for _,j in ipairs(created) do assert(j.closed) end
 print("OK: bloqueio de grupo durante consulta; cancelamento por navegacao")
 
 d=make();d:_startMagicRefresh();advance()
-d.magic_registry["2"]={ip="new",mac="b"};finish()
+d.magic_registry["2"]={ip="192.168.99.21",mac="b"};finish()
 assert(d.magic_status=="Cadastro alterado" and not d.magic_refresh)
 for _,j in ipairs(created) do assert(j.closed) end
 d=make();d:_startMagicRefresh();advance();d.online=false;finish()
