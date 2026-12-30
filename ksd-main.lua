@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.20 (base V1.10.19; signed OTA transition maintenance, stage 2B).
+-- Kindle Smart Display — V1.10.21 (base V1.10.20; signed OTA return recovery, stage 2C).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -373,7 +373,8 @@ end
 -- Not called from startup or an update worker. The OS/network settings are not
 -- changed until the owner confirms the corresponding local menu action.
 function DigitalClock:_maintenance1103(action)
-    local stage2b=action=="ota3"
+    local stage2c=action=="ota4"
+    local stage2b=action=="ota3" or stage2c
     if stage2b then action="ota2" end
     local ConfirmBox=require("ui/widget/confirmbox")
     local function message(text) UIManager:show(InfoMessage:new{text=text}) end
@@ -2378,13 +2379,152 @@ local function seamlessPrepare(localSource)]======])
     local policy=ReleaseQuery]======])
                     newHash="682506e7119620c3022bbfbb4d0ac1473623a34520b1749a61ad0dfda2fc1664"
                     assert(hash(revised)==newHash,"Correção de transição divergente")
+                    local stageName="stage2b"
+                    if stage2c then
+                        assert(info.highest>=54,"Instalação OTA não finalizada")
+                        priorHash=newHash
+                        stageName="stage2c"
+                        replaceOnce([=======[local Service={ksd_revision="KSD-OTA-S2A-V1",ksd_transition_revision="KSD-OTA-S2B-V1"}]=======],[=======[local Service={ksd_revision="KSD-OTA-S2A-V1",ksd_transition_revision="KSD-OTA-S2B-V1",ksd_recovery_revision="KSD-OTA-S2C-V1"}]=======])
+                        replaceOnce([=======[  local function readMarker()
+   local m,_,errno=lfs.symlinkattributes(DIR,'mode')
+   if not m and errno==2 then return nil,'absent' end
+   if m~='directory' or lfs.symlinkattributes(FILE,'mode')~='file' then return nil,'blocked' end
+   local f=io.open(FILE,'rb');if not f then return nil,'blocked' end
+   local s=f:read(513);local ok=f:close();if not ok or not s or #s>512 then return nil,'blocked' end
+   return s,'present'
+  end
+  local function writeMarker(r)
+   local s=Rec.pack(r,identity.measure(identity.linuxRead),identity);if not s or not lfs.mkdir(DIR) then return false end
+   local tmp=DIR..'/handoff.tmp'
+   local f=io.open(tmp,'wb')
+   if not f then lfs.rmdir(DIR);return false end
+   local w=f:write(s);local closed=f:close()
+   if w==nil or closed~=true then os.remove(tmp);lfs.rmdir(DIR);return false end
+   if not os.rename(tmp,FILE) then os.remove(tmp);lfs.rmdir(DIR);return false end
+   return readMarker()==s
+  end
+  local function consume(raw)
+   if readMarker()~=raw or not lfs.mkdir(DIR..'/claimed') then return false end
+   -- Once claimed, a crash cannot request another restart. Only clean this exact record.
+   if not os.remove(FILE) then return false end
+   if not lfs.rmdir(DIR..'/claimed') then return false end
+   return lfs.rmdir(DIR)==true
+  end
+]=======],[=======[  -- Publish and retire an entire directory atomically. Incomplete drafts and
+  -- retired records are never interpreted as a live return. All mutations use
+  -- the native cooperative operation lock and revalidate the signed commit.
+  local function absent(path)
+   local a,_,err=lfs.symlinkattributes(path)
+   return not a and err==2
+  end
+  local function readAt(dir)
+   if lfs.symlinkattributes(dir,'mode')~='directory' then return nil end
+   local ok,only=pcall(function()
+    local iter,handle=lfs.dir(dir)
+    local pass,value=pcall(function()
+     local n=0
+     for name in iter,handle do
+      if name~='.' and name~='..' then
+       if name~='handoff.txt' then return false end
+       n=n+1
+      end
+     end
+     return n==1
+    end)
+    if handle then pcall(function()handle:close()end) end
+    return pass and value==true
+   end)
+   if not ok or not only then return nil end
+   local path=dir..'/handoff.txt'
+   local a=lfs.symlinkattributes(path)
+   if type(a)~='table' or a.mode~='file' or a.nlink~=1 then return nil end
+   local f=io.open(path,'rb');if not f then return nil end
+   local s=f:read(513);local closed=f:close()
+   if not closed or not s or #s<1 or #s>512 then return nil end
+   return s
+  end
+  local function readMarker()
+   if absent(DIR) then return nil,'absent' end
+   local s=readAt(DIR)
+   if not s then return nil,'blocked' end
+   return s,'present'
+  end
+  local function slot(kind)
+   for i=1,16 do
+    local p=DIR..'.'..kind..'-'..i
+    if absent(p) then return p end
+   end
+  end
+  local function writeMarker(r)
+   local ok,result=pcall(native.finishMarker,r,function(held)
+    if not held() or not absent(DIR) then return false end
+    local s=Rec.pack(r,identity.measure(identity.linuxRead),identity)
+    if type(s)~='string' or #s<1 or #s>512 then return false end
+    local draft=slot('draft')
+    if not held() or not draft or not lfs.mkdir(draft) then return false end
+    local f=io.open(draft..'/handoff.txt','wb')
+    if not f then return false end
+    local w=f:write(s);local closed=f:close()
+    if not w or closed~=true or readAt(draft)~=s then return false end
+    -- Only a complete verified record may become the live directory.
+    if not held() or not absent(DIR) or not os.rename(draft,DIR) then return false end
+    return held() and readMarker()==s
+   end)
+   return ok and result==true
+  end
+  local function consume(raw)
+   local r,origin=Rec.unpack(raw,identity)
+   if not r or not origin then return false end
+   local ok,result=pcall(native.finishMarker,r,function(held)
+    if not held() or readMarker()~=raw or not identity.transition(origin,identity.measure(identity.linuxRead))
+       or not identity.originGone(origin,identity.originRead) then return false end
+    local retired=slot('retired')
+    -- Atomic rename is the claim: only one caller can retire this record.
+    -- A process interruption during later cleanup cannot block new queries.
+    if not held() or not retired or not absent(retired) or not os.rename(DIR,retired) then return false end
+    if not held() or not absent(DIR) or readAt(retired)~=raw then return false end
+    -- Best-effort cleanup of only the exact known record. Preserve unknown
+    -- data; a failed cleanup leaves a bounded retired directory, not a claim.
+    pcall(function()
+     if held() and readAt(retired)==raw and os.remove(retired..'/handoff.txt') then lfs.rmdir(retired) end
+    end)
+    return true
+   end)
+   return ok and result==true
+  end
+]=======])
+                        replaceOnce([=======[local function seamlessAdapter()
+    if not seamless then
+        seamless=Seamless.new{
+            prepare=function()return withOperation(function() return seamlessPrepare(localQuery) end)end,
+            install=function(r)return withOperation(function()install(r.manifest); return true end)end,
+            verify=function(r)return withOperation(function()return seamlessCommitted(r)end)end,]=======],[=======[local function requireClearReturn()
+    assert(activeLock and activeLock.held(),"Bloqueio OTA perdido")
+    local a,_,err=lfs.symlinkattributes("/tmp/ksd-seamless-production-v1","mode")
+    assert(not a and err==2,"Retorno OTA pendente")
+end
+local function seamlessAdapter()
+    if not seamless then
+        seamless=Seamless.new{
+            prepare=function()return withOperation(function() requireClearReturn();return seamlessPrepare(localQuery) end)end,
+            install=function(r)return withOperation(function()requireClearReturn();install(r.manifest); return true end)end,
+            verify=function(r)return withOperation(function()return seamlessCommitted(r)end)end,
+            finishMarker=function(r,fn)
+                return withOperation(function()
+                    assert(seamlessCommitted(r) and activeLock.held(),"Retorno nao confirmado")
+                    return fn(activeLock.held)
+                end)
+            end,]=======])
+                        newHash="be9ea5a6f33d6a69b082c1bebd399444ace1d5ee4dbf8aa24173f995fd109e1c"
+                        assert(hash(revised)==newHash,"Correção de recuperação divergente")
+                    end
                     if originalHash==newHash then
                         assert(info.service==newHash,"Serviço em disco divergente")
                         return "KSD_OTA2_RESTART"
                     end
-                    assert(info.service==priorHash and originalHash==priorHash,"Serviço 2A não reconhecido")
+                    assert(info.service==priorHash and originalHash==priorHash,"Serviço anterior não reconhecido")
                     assert(revised:byte(1)~=27 and (loadstring or load)(revised,"@KSD-OTA-S2B"),"Sintaxe inválida")
-                    local backup=state.."/service-before-stage2b-"..priorHash..".lua"
+                    local backup=state.."/service-before-"..stageName.."-"..priorHash..".lua"
                     local saved=readFile(backup,131072,true)
                     if saved then assert(hash(saved)==priorHash,"Backup do serviço divergente")
                     else NativePut.put(backup,original,lfs,lock.held,true) end
@@ -6654,7 +6794,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.20",870,710,121,36,19,false,"right")
+        label("V1.10.21",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -6750,7 +6890,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.20",870,710,121,36,19,false,"right")
+        text("V1.10.21",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -7552,7 +7692,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.20","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.21","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
@@ -7651,7 +7791,7 @@ function DigitalClock:_showLocalAudit()
                             local valid,digest=pcall(hash,data)
                             if valid then
                                 if digest==expected[name] or (name=="service.lua" and
-                                    (digest=="deb1f116f5278ac7c47becb9d7a7e5ec81c6f86c9c7f312a32d0a0edd10d8327" or digest=="0bec63805274706d28cc0d6132287afdb7a7eaf9f6ac70b5a5e8d1d107998b64" or digest=="682506e7119620c3022bbfbb4d0ac1473623a34520b1749a61ad0dfda2fc1664")) then
+                                    (digest=="deb1f116f5278ac7c47becb9d7a7e5ec81c6f86c9c7f312a32d0a0edd10d8327" or digest=="0bec63805274706d28cc0d6132287afdb7a7eaf9f6ac70b5a5e8d1d107998b64" or digest=="682506e7119620c3022bbfbb4d0ac1473623a34520b1749a61ad0dfda2fc1664" or digest=="be9ea5a6f33d6a69b082c1bebd399444ace1d5ee4dbf8aa24173f995fd109e1c")) then
                                     result="OK";same=same+1
                                 else result="Difere" end
                             end
@@ -7783,7 +7923,8 @@ function DigitalClock:onPanelTap(_,ges)
             UIManager:scheduleIn(1,function()
                 local valid,current=pcall(getEnabledService)
                 if not valid or current~=service or current.check~=check then unavailable();return end
-                if current.ksd_transition_revision=="KSD-OTA-S2B-V1" and current.ksd_revision=="KSD-OTA-S2A-V1" then check()
+                if current.ksd_transition_revision=="KSD-OTA-S2B-V1" and current.ksd_revision=="KSD-OTA-S2A-V1" then
+                    if current.ksd_recovery_revision=="KSD-OTA-S2C-V1" then check() else self:_maintenance1103("ota4") end
                 elseif current.ksd_revision=="KSD-OTA-S2A-V1" then self:_maintenance1103("ota3")
                 else self:_maintenance1103("ota2") end
             end)
