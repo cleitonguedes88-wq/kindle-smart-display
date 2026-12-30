@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.22 (base V1.10.21; climate continuity, stage 3A).
+-- Kindle Smart Display — V1.10.23 (base V1.10.22; local LED continuity, stage 3B).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -3776,7 +3776,7 @@ local magicPowerIdentity
 local function magicDisplayKey(light)
     return tostring(light.on)..":"..tostring(light.level)..":"..(light.on==nil and (light.status or "") or "")
 end
-function DigitalClock:_queueMagicRead()
+function DigitalClock:_queueMagicRead(delay)
     if self.magic_next_read then UIManager:unschedule(self.magic_next_read);self.magic_next_read=nil end
     if not self:_magicVisible() then return end
     local callback
@@ -3790,7 +3790,7 @@ function DigitalClock:_queueMagicRead()
         self:_startMagicRefresh(true,true)
     end
     self.magic_next_read=callback
-    UIManager:scheduleIn(30,callback)
+    UIManager:scheduleIn(delay or 30,callback)
 end
 function DigitalClock:_startMagicRefresh(preserve,quiet)
     if self.magic_operation or self.magic_wizard then return end
@@ -3802,11 +3802,14 @@ function DigitalClock:_startMagicRefresh(preserve,quiet)
     local total=0
     for i=1,3 do if self.magic_registry[tostring(i)] then total=total+1 end end
     if total==0 then self:_invalidateMagicStates();self.scene=0;self.magic_status="Use Cadastrar fitas";self:_panelRedraw();return end
-    if not self:_magicOnline() then
-        local changed=self.magic_status~="Wi-Fi indisponível"
-        self:_invalidateMagicStates();self.scene=0
-        for i,l in ipairs(self.lights) do if self.magic_registry[tostring(i)] then l.status="Wi-Fi indisponível" end end
-        self.magic_status="Wi-Fi indisponível"
+    local online=self:_magicOnline()
+    local route=online and self:_magicRoute()
+    if not route then
+        local status=online and "Rede local indisponível" or "Wi-Fi indisponível"
+        local changed=self.magic_status~=status
+        self:_invalidateMagicStates();self.scene=0;self.magic_recovery_scan=nil
+        for i,l in ipairs(self.lights) do if self.magic_registry[tostring(i)] then l.status=status end end
+        self.magic_status=status
         if changed or not quiet then self:_panelRedraw() end
         self:_queueMagicRead();return
     end
@@ -3821,12 +3824,13 @@ function DigitalClock:_startMagicRefresh(preserve,quiet)
         if self.magic_refresh~=callback or self.magic_refresh_jobs~=jobs then return end
         if not self:_magicVisible() then self:_cancelMagicRead();return end
         local canceled
-        if not self:_magicOnline() then canceled="Consulta interrompida" end
+        if not self:_magicOnline() then canceled="Consulta interrompida"
+        elseif not self:_magicRouteMatches(route) then canceled="Rede alterada" end
         for i=1,3 do
             if self.magic_registry[tostring(i)]~=registry[i] then canceled="Cadastro alterado";break end
         end
         if canceled then
-            self:_cancelMagicRead();self:_invalidateMagicStates();self.scene=0
+            self:_cancelMagicRead();self:_invalidateMagicStates();self.scene=0;self.magic_recovery_scan=nil
             self.magic_status=canceled;self:_panelRedraw();self:_queueMagicRead();return
         end
         if not opened then
@@ -3837,9 +3841,10 @@ function DigitalClock:_startMagicRefresh(preserve,quiet)
                 local entry=registry[i]
                 if entry then
                     local job,err
-                    if magicMAC(entry.mac) and entry.ip then job,err=beginMagicQuery(entry.ip,2.5)
-                    elseif not magicMAC(entry.mac) then err="MAC ausente. Recadastre a fita."
-                    else err="IP ainda não localizado" end
+                    if not magicMAC(entry.mac) then err="MAC ausente. Recadastre a fita."
+                    elseif not entry.ip then err="IP ainda não localizado"
+                    elseif entry.ip:sub(1,#route.prefix)~=route.prefix then err="Rede local diferente"
+                    else job,err=beginMagicQuery(entry.ip,2.5) end
                     jobs[i]={job=job,entry=entry,error=err}
                     remaining=remaining+1
                 end
@@ -3999,6 +4004,15 @@ local function magicSubnet()
         end
     end
     return selected, selected and nil or 'Busca requer uma rota local IPv4 /24 identificável'
+end
+-- Route identity is independent of Internet access: the local controller
+-- may remain reachable when the meteorological provider is not.
+function DigitalClock:_magicRoute()
+    return magicSubnet()
+end
+function DigitalClock:_magicRouteMatches(route)
+    local current=self:_magicRoute()
+    return route and current and current.iface==route.iface and current.prefix==route.prefix
 end
 local function magicARP(route)
     local entries={}
@@ -4448,8 +4462,15 @@ function DigitalClock:_startMagicRecovery(force)
         local current=magicSubnet()
         return current and current.iface==route.iface and current.prefix==route.prefix
     end
+    local function interrupted()
+        self:_cancelMagicRead()
+        if self:_magicVisible() then
+            self:_invalidateMagicStates();self.scene=0;self.magic_recovery_scan=nil
+            self.magic_status="Consulta interrompida";self:_panelRedraw();self:_queueMagicRead()
+        end
+    end
     local function finish()
-        if not sameContext() then self:_cancelMagicRead();self:_queueMagicRead();return end
+        if not sameContext() then interrupted();return end
         local final=magicARP(route)
         for key,ip in pairs(confirmed) do
             if ambiguous[key] or magicUniqueIP(final,route,missing[key])~=ip then confirmed[key]=nil end
@@ -4467,7 +4488,7 @@ function DigitalClock:_startMagicRecovery(force)
     end
     callback=function()
         if self.magic_refresh~=callback then return end
-        if not sameContext() then self:_cancelMagicRead();self:_queueMagicRead();return end
+        if not sameContext() then interrupted();return end
         local now=socket.gettime()
         if now<started or now>=deadline then finish();return end
         for idx,pending in pairs(jobs) do
@@ -4608,6 +4629,7 @@ function DigitalClock:_magicOperationReady(op)
     if self.magic_operation~=op or not self:_magicVisible() or not self:_magicOnline() then
         return nil,"Operação cancelada"
     end
+    if not self:_magicRouteMatches(op.route) then return nil,"Rede alterada" end
     for i=1,3 do
         if self.magic_registry[tostring(i)]~=op.registry[i] then return nil,"Cadastro alterado" end
     end
@@ -4621,6 +4643,12 @@ function DigitalClock:_startMagicOperation(body,priority_index,allow_group_preem
     if self.magic_tcp_poll or self.magic_wizard or self.magic_udp or self.magic_poll then
         self:_magicSceneNotice("Conclua o cadastro primeiro.");return
     end
+    local route=self:_magicRoute()
+    if not route then
+        self:_cancelMagicRead();self:_invalidateMagicStates();self.scene=0;self.magic_recovery_scan=nil
+        self.magic_status="Rede local indisponível"
+        self:_magicSceneNotice("Rede IPv4 local não identificada.");self:_queueMagicRead();return
+    end
     if self.magic_refresh then
         local light=priority_index and self.lights[priority_index]
         if not allow_group_preempt and (not light or not light.magic_state or type(light.on)~="boolean") then
@@ -4632,7 +4660,7 @@ function DigitalClock:_startMagicOperation(body,priority_index,allow_group_preem
         -- The operation still checks identity and fresh state before any write.
         self:_cancelMagicRead()
     end
-    local op={registry={}}
+    local op={registry={},route=route}
     for i=1,3 do op.registry[i]=self.magic_registry[tostring(i)] end
     op.thread=coroutine.create(body)
     self.magic_operation=op
@@ -4640,7 +4668,10 @@ function DigitalClock:_startMagicOperation(body,priority_index,allow_group_preem
         if self.magic_operation~=op then return end
         if not self:_magicOperationReady(op) then
             self:_cancelMagicOperation()
-            if self:_magicVisible() then self:_panelRedraw() end
+            if self:_magicVisible() then
+                self.magic_recovery_scan=nil
+                self:_panelRedraw();self:_queueMagicRead(1)
+            end
             return
         end
         local ok,delay=coroutine.resume(op.thread)
@@ -4648,7 +4679,7 @@ function DigitalClock:_startMagicOperation(body,priority_index,allow_group_preem
         if not ok then
             self:_cancelMagicOperation()
             self.magic_status="Falha na operação · atualize estados"
-            if self:_magicVisible() then self:_panelRedraw() end
+            if self:_magicVisible() then self:_panelRedraw();self:_queueMagicRead(1) end
             return
         end
         if coroutine.status(op.thread)=="dead" then
@@ -4666,6 +4697,8 @@ end
 local function cooperativeMagicExchange(self,ip,limit,packet,entry)
     local op=self.magic_operation
     if not op or not self:_magicOperationReady(op) then return nil,"Operação cancelada" end
+    ip=privateMagicIP(ip)
+    if not ip or ip:sub(1,#op.route.prefix)~=op.route.prefix then return nil,"Rede local diferente" end
     local authorize
     if packet then
         authorize=function()
@@ -6857,7 +6890,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.22",870,710,121,36,19,false,"right")
+        label("V1.10.23",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -6953,7 +6986,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.22",870,710,121,36,19,false,"right")
+        text("V1.10.23",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -7755,7 +7788,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.22","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.23","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
