@@ -44,7 +44,13 @@ if not ok then
   return field and a[field] or a
  end
  lfs={attributes=function(p,f)return attrs(p,f,true)end,
-      symlinkattributes=function(p,f)return attrs(p,f,false)end}
+      symlinkattributes=function(p,f)return attrs(p,f,false)end,
+      dir=function(path)
+       assert(path:match("^/[%w_./%-]+$"))
+       local p=assert(io.popen("LC_ALL=C ls -a1 -- '"..path.."' 2>/dev/null"))
+       local output=p:read("*a");p:close()
+       return output:gmatch("[^\n]+")
+      end}
 end
 local failure,seen,counts,live
 local function mkdir(p)return C.mkdir(p,448)==0 end
@@ -217,3 +223,101 @@ with tempfile.TemporaryDirectory(prefix="ksd-native-storage-") as tmp:
     path = Path(tmp)/"test.lua"
     path.write_text(setup+native+checks+marker_setup+marker+orchestration+marker_checks)
     subprocess.run([runner,str(path),tmp],check=True,timeout=60)
+# For V1.10.21 and later, execute the active recovery transformation as well as
+# the frozen legacy return scenarios above. The original lock/write tests use
+# identical code, as independently verified in the recovery migration test.
+recovery_pairs = re.findall(r'replaceOnce\(\[=======\[(.*?)\]=======\],\[=======\[(.*?)\]=======\]\)', src, re.S)
+if recovery_pairs:
+    active = service
+    for before, after in recovery_pairs:
+        assert active.count(before) == 1
+        active = active.replace(before, after, 1)
+    assert native == active[active.index("local NativeLock="):active.index("local function unhex(")]
+    recovery_marker = active[active.index("  -- Publish and retire"):active.index("  local held,interrupted,saved,original,wrapped")]
+    recovery_setup = r'''
+local DIR=root.."/return-v2";local FILE=DIR.."/handoff.txt"
+local LOCK=root.."/return-lock"
+counts={};failure=nil;seen=false
+set(LOCK,"")
+local raw="synthetic committed record";local record={sequence=54}
+local old={pid=41}
+local committed,changed,gone=true,false,false
+local Rec={pack=function(r)assert(r==record);return raw end,
+ unpack=function(s)if s==raw then return record,old end end}
+local identity={measure=function()return {} end,transition=function(o)assert(o==old);return changed end,
+ originGone=function(o)assert(o==old);return gone end}
+local lock=NativeLock.new(LOCK,lfs)
+-- Authentication/transaction identity doubles, real cooperative lock.
+local native={finishMarker=function(r,action)return lock.withLock(function()
+ assert(committed and r==record and lock.held())
+ return action(lock.held)
+end)end}
+local realRename,realRemove=os.rename,os.remove
+local function resetFaults()os.rename=realRename;os.remove=realRemove end
+'''
+    recovery_checks = r'''
+local function present()assert(readMarker()==raw)end
+local function noLive()assert(select(2,readMarker())=="absent")end
+local function blocked()assert(select(2,readMarker())=="blocked")end
+local function clean(dir)
+ assert(os.remove(dir.."/handoff.txt") and rmdir(dir))
+end
+noLive()
+committed=false;assert(not writeMarker(record));noLive();committed=true
+local other=NativeLock.new(LOCK,lfs);assert(other.acquire());assert(not writeMarker(record));other.release();noLive()
+-- A process interrupted before publication leaves a draft, not a claim.
+os.rename=function(a,b)assert(b==DIR);return nil,"injected rename refusal"end
+assert(not writeMarker(record));noLive();resetFaults()
+assert(bytes(DIR..".draft-1/handoff.txt")==raw)
+assert(writeMarker(record));present()
+-- No overwrite of an existing return, no retirement of live origin.
+assert(not writeMarker(record));assert(not consume(raw));present()
+changed=true;assert(not consume(raw));present();gone=true
+committed=false;assert(not consume(raw));present();committed=true
+assert(not consume("corrupt"));present()
+assert(other.acquire());assert(not consume(raw));other.release();present()
+-- Interrupted retirement before rename must preserve the original marker.
+os.rename=function(a,b)assert(a==DIR);return nil,"injected refusal"end
+assert(not consume(raw));present();resetFaults()
+-- After the atomic retirement, a failed cleanup is no longer a live claim.
+os.remove=function()return nil,"injected cleanup refusal"end
+assert(consume(raw));noLive();resetFaults()
+assert(bytes(DIR..".retired-1/handoff.txt")==raw)
+-- Crash immediately after publish can leave a complete return, never partial.
+os.rename=function(a,b)assert(realRename(a,b));error("interrupted post-publish")end
+assert(not writeMarker(record));present();resetFaults()
+assert(consume(raw));noLive()
+-- Crash immediately after retirement leaves an archived record only.
+assert(writeMarker(record))
+os.rename=function(a,b)assert(realRename(a,b));error("interrupted post-retire")end
+assert(not consume(raw));noLive();resetFaults()
+-- Interrupted legacy layouts / malformed live markers remain blocked,
+-- never archived or removed simply because the lock is available.
+for _,v in ipairs({"", "unknown", string.rep("w",513)})do
+ assert(mkdir(DIR));set(FILE,v)
+ if v=="unknown" then assert(readMarker()==v);assert(not consume(v)) else blocked() end
+ assert(not writeMarker(record));assert(bytes(FILE)==v);clean(DIR)
+end
+assert(mkdir(DIR));set(FILE,raw);assert(mkdir(DIR.."/claimed"))
+blocked();assert(not consume(raw) and not writeMarker(record))
+assert(rmdir(DIR.."/claimed"));assert(consume(raw));noLive()
+assert(mkdir(DIR));set(DIR.."/handoff.tmp","partial")
+blocked();assert(not writeMarker(record));assert(bytes(DIR.."/handoff.tmp")=="partial")
+assert(os.remove(DIR.."/handoff.tmp") and rmdir(DIR))
+assert(mkdir(DIR));set(root.."/unrelated2","keep")
+assert(os.execute("ln -s '"..root.."/unrelated2' '"..FILE.."'"))
+blocked();assert(not consume(raw) and not writeMarker(record));assert(bytes(root.."/unrelated2")=="keep")
+assert(os.remove(FILE) and rmdir(DIR))
+-- Bounded drafts: never overwrite pre-existing evidence or remove unknown data.
+for i=1,16 do
+ local d=DIR..".draft-"..i
+ if not lfs.symlinkattributes(d,"mode") then assert(mkdir(d));set(d.."/evidence","keep")end
+end
+assert(not writeMarker(record));noLive()
+assert(bytes(DIR..".draft-1/handoff.txt")==raw)
+print("OK: atomic publish/retire on real files, lock and identity gates, failure before/after rename, cleanup failure, invalid live marker and bounded drafts")
+'''
+    with tempfile.TemporaryDirectory(prefix="ksd-recovery-marker-") as tmp:
+        path = Path(tmp)/"recovery.lua"
+        path.write_text(setup+native+recovery_setup+recovery_marker+recovery_checks)
+        subprocess.run([runner,str(path),tmp],check=True,timeout=60)
