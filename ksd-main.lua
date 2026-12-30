@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.21 (base V1.10.20; signed OTA return recovery, stage 2C).
+-- Kindle Smart Display — V1.10.22 (base V1.10.21; climate continuity, stage 3A).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -3451,7 +3451,8 @@ end
 function DigitalClock:_weatherDelay()
     if self.preview.eco and self.forecast_stamp then
         local age = os.time()-self.forecast_stamp
-        if age>=0 and age<self:_weatherInterval() then
+        if age>=0 and age<self:_weatherInterval()
+            and os.date("%Y-%m-%d",self.forecast_stamp)==os.date("%Y-%m-%d") then
             return self:_weatherInterval()-age
         end
     end
@@ -5495,6 +5496,9 @@ function DigitalClock:_setupAlerts()
     end
     self.pollAlerts=function()
         if not active() or not self.alert_pid then return end
+        if not self.preview.alerts or not self.preview.wifi or self:_wifiState()==false or self:_wifiConnected()==false then
+            self:_cancelAlerts();done(false);return
+        end
         local complete,payload=self:_pollReadWorker("alerts")
         if complete then
             self.alert_pid,self.alert_fd=nil,nil
@@ -5567,6 +5571,8 @@ function DigitalClock:_setupWeather()
     self.weather_last = nil
     self.weather_last_code = nil
     self.weather_refresh_error=nil
+    self.climate_network_state,self.climate_wifi_wanted=nil,nil
+    self.climate_day=os.date("%Y-%m-%d")
     self:_restoreWeatherCache()
     self.wifi_waits = 0
     self.weather_failed = function()
@@ -5576,6 +5582,13 @@ function DigitalClock:_setupWeather()
     end
     self.pollWeather = function()
         if not active() or not self.weather_pid then return end
+        if not self.preview.wifi or self:_wifiState()==false or self:_wifiConnected()==false then
+            self:_cancelWeather()
+            self.weather_refresh_error="Sem conexão Wi-Fi"
+            self:_markWeatherOffline()
+            self:_queueWeather(self.preview.eco and self:_weatherInterval() or WEATHER_RETRY)
+            return
+        end
         local complete,text=self:_pollReadWorker("weather")
         if complete then
             self.weather_pid, self.weather_fd = nil, nil
@@ -5628,6 +5641,41 @@ function DigitalClock:_setupWeather()
         UIManager:scheduleIn(1, self.pollWeather)
     end
     self:_queueWeather(self:_weatherDelay())
+end
+
+-- Use the existing minute/date/resume lifecycle, not an extra network timer.
+-- A known disconnect invalidates the observation and retires read-only jobs;
+-- an observed reconnect shortens the delay even in eco mode. Unknown status
+-- does not imply a reconnect. Never enable the radio or affect OTA here.
+function DigitalClock:_syncClimateContinuity(now)
+    if not self.panel_open or self.return_suspended or not self.preview then return end
+    local wanted=self.preview.wifi==true
+    local was_wanted=self.climate_wifi_wanted
+    self.climate_wifi_wanted=wanted
+    local state
+    local radio,connected=self:_wifiState(),self:_wifiConnected()
+    if not wanted or radio==false or connected==false then state=false
+    elseif connected==true then state=true end
+    local previous=self.climate_network_state
+    if state~=nil then self.climate_network_state=state end
+    local day=os.date("%Y-%m-%d",now)
+    local old_day=self.climate_day
+    self.climate_day=day
+    if state==false and (previous~=false or (not wanted and was_wanted~=false)) then
+        self:_cancelWeather();self:_cancelAlerts()
+        self.weather_refresh_error="Sem conexão Wi-Fi"
+        self:_markWeatherOffline()
+        self.alert_failed=true
+        self:_queueWeather(self.preview.eco and self:_weatherInterval() or WEATHER_RETRY)
+        self:_queueAlerts(self.preview.eco and 120 or 60)
+    elseif state==true and previous==false then
+        self.wifi_waits=0
+        self:_queueWeather(2);self:_queueAlerts(2)
+    end
+    if old_day and old_day~=day and wanted and state~=false
+        and (not self.forecast_stamp or os.date("%Y-%m-%d",self.forecast_stamp)~=day) then
+        self:_queueWeather(2)
+    end
 end
 
 -- One pending timer at most; background weather/time refreshes do not reset it.
@@ -5714,6 +5762,7 @@ end
 function DigitalClock:_weatherPresentationStale(now,connected)
     local stamp=self.forecast_stamp
     return not stamp or now-stamp<0 or now-stamp>self:_weatherInterval()+WEATHER_RETRY
+        or os.date("%Y-%m-%d",now)~=os.date("%Y-%m-%d",stamp)
         or not self.preview.wifi or connected==false
         or (self.visual_weather_text or ""):find("(ant.)",1,true)~=nil
 end
@@ -5837,6 +5886,7 @@ function DigitalClock:setupAutoRefreshTime()
         if not active() then return end
         logger.dbg("updating flip clock...", os.time())
         self:_syncAutoLight()
+        self:_syncClimateContinuity(os.time())
         local seasonal_changed=self:_syncSeasonalTheme()
         local time_string = os.date("%H%M")
         local changed,region=self:_updateClockDigits(time_string)
@@ -5866,6 +5916,7 @@ function DigitalClock:setupAutoRefreshTime()
     self.autoRefreshDate = function()
         if not active() then return end
         logger.dbg("updating date...")
+        self:_syncClimateContinuity(os.time())
         if self:_syncSeasonalTheme() then self:_panelRedraw(true)
         else UIManager:setDirty(self, "ui", (self.page==1 and not self.settings_open) and self.date_dimen or self.dimen) end
         schedule(self:_getNextDateRefreshInSeconds(), self.autoRefreshDate)
@@ -6046,10 +6097,22 @@ function DigitalClock:_parseForecast(payload, stamp)
             f.daily[#f.daily+1]=a
         else return false end
     end
-    if not f.current or #f.hourly==0 or #f.daily==0 then return false end
-    -- Require the producer's complete forecast for its sampling date.
-    local day=os.date("%Y-%m-%d",stamp)
-    if f.daily[1][2]~=day or f.hourly[1][2]:sub(1,10)~=day then return false end
+    if not f.current or #f.hourly~=48 or #f.daily~=7 then return false end
+    -- The producer requests 7 local calendar days and serializes the first
+    -- 48 hourly slots (00:00 through the next day 23:00). Count alone is not
+    -- sufficient: reject gaps, wrong hours and inconsistent present-day extrema.
+    local date=os.date("*t",stamp)
+    local days={}
+    for i=1,7 do
+        local at=os.time{year=date.year,month=date.month,day=date.day+i-1,hour=12}
+        days[i]=os.date("%Y-%m-%d",at)
+        if f.daily[i][2]~=days[i] then return false end
+    end
+    for i=1,48 do
+        local expected=days[math.floor((i-1)/24)+1]..string.format("T%02d:00",(i-1)%24)
+        if f.hourly[i][2]~=expected then return false end
+    end
+    if tonumber(f.current[4])~=tonumber(f.daily[1][3]) or tonumber(f.current[5])~=tonumber(f.daily[1][4]) then return false end
     self.forecast=f;self.forecast_stamp=stamp
     return true
 end
@@ -6794,7 +6857,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.21",870,710,121,36,19,false,"right")
+        label("V1.10.22",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -6890,7 +6953,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.21",870,710,121,36,19,false,"right")
+        text("V1.10.22",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -7692,7 +7755,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.21","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.22","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
