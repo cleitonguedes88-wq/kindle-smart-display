@@ -81,7 +81,12 @@ print(string.format("Requested settings area %.2f%%; ordinary climate header %.2
 # Assert the integration points, not just the isolated functions.
 assert 'self:_refreshTimedPage(os.time())' in src
 assert 'elseif self.settings_open then self:_dirtyTimedRegion(34,710,391,36) end' in src
-assert 'local stale=self:_weatherPresentationStale(os.time(),self:_wifiConnected())' in src
+# Both implementations must use a live connection observation at paint time.
+# The stage 4C implementation scopes the observation to a single paint.
+assert ('local stale=self:_weatherPresentationStale(os.time(),self:_wifiConnected())' in src
+        or ('stale=self:_weatherPresentationStale(os.time(),connected())' in src
+            and 'if not sampled then online=self:_wifiConnected();sampled=true end' in src
+            and 'local sampled,online=false,nil' in src))
 runner = next(shutil.which(x) for x in ("luajit","texlua","lua") if shutil.which(x))
 with tempfile.TemporaryDirectory() as tmp:
     script=Path(tmp)/"timed.lua"; script.write_text("\n".join(parts))
