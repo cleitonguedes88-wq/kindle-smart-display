@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.25 (base V1.10.24; Wake-on-LAN route continuity, stage 3D).
+-- Kindle Smart Display — V1.10.26 (base V1.10.25; frontlight continuity, stage 3E).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -3066,25 +3066,17 @@ end
 function DigitalClock:_applyFrontlight(percent)
     local ok, err = pcall(function()
         local powerd = self.powerd
-        assert(Device:hasFrontlight() and powerd, "frontlight unavailable")
-        local max = tonumber(powerd.fl_max)
-        local min = tonumber(powerd.fl_min) or 0
-        assert(max and max > 0 and max >= min, "invalid frontlight range")
-        assert(type(percent) == "number" and percent >= 0 and percent <= 100,
-            "invalid brightness percentage")
+        local expected = self:_lightNativeValue(percent)
         if percent == 0 then
             powerd:turnOffFrontlight()
         else
-            local native = math.max(1, min, math.floor(max * percent / 100 + 0.5))
-            powerd:setIntensity(math.min(max, native))
+            powerd:setIntensity(expected)
         end
         if powerd.updateResumeFrontlightState then
             powerd:updateResumeFrontlightState()
         end
         -- Check KOReader's reported state, not a claim of physical measurement.
         local actual = powerd:frontlightIntensity()
-        local expected = percent == 0 and 0 or
-            math.min(max, math.max(1, min, math.floor(max * percent / 100 + 0.5)))
         assert(type(actual) == "number" and actual == expected,
             "frontlight state differs from request")
     end)
@@ -3099,6 +3091,17 @@ local LIGHT_TWILIGHT=90
 local LIGHT_LOW,LIGHT_HIGH=10,30
 local LIGHT_WEATHER_MAX_AGE=60*60
 local LIGHT_IDLE=30
+
+function DigitalClock:_lightNativeValue(percent)
+    local powerd=self.powerd
+    assert(Device:hasFrontlight() and powerd, "frontlight unavailable")
+    local max=tonumber(powerd.fl_max)
+    local min=tonumber(powerd.fl_min) or 0
+    assert(max and max>0 and max>=min, "invalid frontlight range")
+    assert(type(percent)=="number" and percent>=0 and percent<=100,
+        "invalid brightness percentage")
+    return percent==0 and 0 or math.min(max,math.max(1,min,math.floor(max*percent/100+0.5)))
+end
 
 local function lightNight(now,rise)
     local minute=now.hour*60+now.min
@@ -3182,6 +3185,8 @@ function DigitalClock:_setLightPercent(percent)
         self.frontlight_percent=percent
         return true
     end
+    -- A partial write or failed read makes even the previous level uncertain.
+    self.frontlight_percent=nil
     return false
 end
 
@@ -3189,8 +3194,16 @@ function DigitalClock:_setAutoLightTarget(target)
     if not self:_lightActive() then return end
     if self.light_ramp and self.light_target==target then return end
     self:_cancelLightRamp()
-    if self.frontlight_percent==target then return end
-    -- First application after opening/resuming is immediate; normal transitions
+    if self.frontlight_percent==target then
+        -- The OS or an interrupted transition may have changed the reported level.
+        -- Read only here; do not repeatedly write an already confirmed target.
+        local ok,matches=pcall(function()
+            return self.powerd:frontlightIntensity()==self:_lightNativeValue(target)
+        end)
+        if ok and matches then return end
+        self.frontlight_percent=nil
+    end
+    -- First application after opening/resuming or lost confirmation is immediate; normal transitions
     -- use at most one 5-point step per 0.2s, with no persistent writes.
     if self.frontlight_percent==nil then
         self:_setLightPercent(target)
@@ -3205,7 +3218,6 @@ function DigitalClock:_setAutoLightTarget(target)
         local current=self.frontlight_percent
         local next_value=current<target and math.min(current+5,target) or math.max(current-5,target)
         local applied=self:_setLightPercent(next_value)
-        if not applied then self.frontlight_percent=nil end
         if not applied or next_value==target then
             self:_cancelLightRamp()
             self:_refreshLightSetting()
@@ -3218,7 +3230,13 @@ function DigitalClock:_setAutoLightTarget(target)
 end
 
 function DigitalClock:_syncAutoLight(now,epoch)
-    if not self:_lightActive() then return end
+    if not self.panel_open or self.return_suspended or not self.preview then return end
+    if not self.preview.brightness_auto then
+        -- Recover a failed manual application on the existing lifecycle tick.
+        -- The retained manual preference is unchanged; no new timer or save.
+        if self.frontlight_percent==nil then self:_setLightPercent(self.preview.brightness) end
+        return
+    end
     now=now or os.date("*t")
     epoch=epoch or os.time()
     local rise=self:_solarTimes(now)
@@ -3313,7 +3331,6 @@ function DigitalClock:showClock()
     self:_cancelAutoLight()
     self.frontlight_percent=nil
     self.light_cloud_stamp,self.light_cloudy,self.light_clear_count=nil,false,0
-    if not self.preview.brightness_auto then self:_setLightPercent(self.preview.brightness) end
 
     UIManager:show(self, "full")
     self:_pauseAutoSuspend()
@@ -6119,7 +6136,6 @@ function DigitalClock:setupAutoRefreshTime()
         if self.refresh_session~=session or not self.panel_open or not self.return_suspended then return end
         self.return_suspended = false
         self.frontlight_percent=nil
-        if not self.preview.brightness_auto then self:_setLightPercent(self.preview.brightness) end
         self:_resetReturnTimer()
         self.wifi_waits = 0
         self:_queueWeather(self:_weatherDelay())
@@ -6964,7 +6980,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.25",870,710,121,36,19,false,"right")
+        label("V1.10.26",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -7060,7 +7076,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.25",870,710,121,36,19,false,"right")
+        text("V1.10.26",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -7863,7 +7879,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.25","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.26","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
