@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.24 (base V1.10.23; preference and submenu continuity, stage 3C).
+-- Kindle Smart Display — V1.10.25 (base V1.10.24; Wake-on-LAN route continuity, stage 3D).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -4111,6 +4111,9 @@ function DigitalClock:_loadWolDevice()
     self.wol_boot_start=nil
     self.wol_status=nil
     self.wol_last_send=nil
+    self.wol_route_key=nil
+    self.wol_confirmed_at=nil
+    self.wol_misses=0
 end
 
 function DigitalClock:_wolVisible()
@@ -4122,6 +4125,23 @@ function DigitalClock:_wolRoute()
     local route=magicSubnet()
     if not route then return nil,"Rede IPv4 local não identificada" end
     return route
+end
+
+-- Match route snapshots, not the mutable network manager or Internet state.
+local function wolSameRoute(a,b)
+    return a and b and a.iface==b.iface and a.prefix==b.prefix
+end
+
+function DigitalClock:_observeWolRoute(route)
+    local key=route and (route.iface.."|"..route.prefix)
+    if key==self.wol_route_key then return end
+    self.wol_route_key=key
+    self.wol_confirmed_at=nil
+    self.wol_misses=0
+    self.wol_boot_start=nil
+    if self.wol_status=="Ligado" or self.wol_status=="Inicializando" then
+        self:_wolStatus(key and "Verificando..." or "Rede local indisponível")
+    end
 end
 
 function DigitalClock:_wolStatus(message)
@@ -4218,6 +4238,7 @@ function DigitalClock:_saveWolDevice(entry)
     self.wol_boot_start=nil
     self.wol_status=nil
     self.wol_last_send=nil
+    self.wol_route_key=nil
     return true
 end
 
@@ -4274,15 +4295,24 @@ function DigitalClock:_sendWol()
     local packet=entry and wolPacket(entry.mac)
     if not packet then self:_wolStatus("Cadastre o MAC do notebook");return end
     local route,reason=self:_wolRoute()
-    if not route then self:_wolStatus(reason);return end
-    -- If an optional status IP is configured, refuse transmission on a
-    -- different subnet. Broadcast itself never leaves the on-link network.
+    self:_observeWolRoute(route)
+    local function unavailable(message)
+        self:_cancelWolProbe()
+        self.wol_confirmed_at=nil;self.wol_misses=0
+        self:_wolStatus(message);self:_queueWolCheck(15)
+    end
+    if not route then unavailable(reason);return end
+    -- The optional status IP constrains the subnet, not the target MAC.
     if entry.ip and entry.ip:sub(1,#route.prefix)~=route.prefix then
-        self:_wolStatus("Rede diferente do cadastro");return
+        unavailable("Rede diferente do cadastro");return
     end
     local now=os.time()
     local age=self.wol_confirmed_at and now-self.wol_confirmed_at
-    if self.wol_status=="Ligado" and age and age>=0 and age<=15 then return end
+    if self.wol_status=="Ligado" and age and age>=0 and age<=15 then
+        if entry.ip and magicARP(route)[entry.ip]==entry.mac then return end
+        self.wol_confirmed_at=nil;self.wol_misses=0
+        self:_wolStatus("Verificando...")
+    end
     if self.wol_last_send and now>=self.wol_last_send and now-self.wol_last_send<3 then return end
     self:_cancelWolNext();self:_cancelWolProbe()
     local udp,stage
@@ -4300,13 +4330,13 @@ function DigitalClock:_sendWol()
         stage="Broadcast"
         assert(udp:setoption("broadcast",true))
         stage="Enviar"
+        -- The selected local route may have changed while opening the socket.
+        assert(wolSameRoute(route,self:_wolRoute()),"Rede mudou")
         local sent,why=udp:sendto(packet,route.prefix.."255",9)
         if sent==nil then
             -- Only a definite transport refusal permits one local fallback.
             -- Limited broadcast cannot be forwarded by a router.
-            local current=self:_wolRoute()
-            assert(current and current.iface==route.iface and current.prefix==route.prefix,
-                "Rede mudou")
+            assert(wolSameRoute(route,self:_wolRoute()),"Rede mudou")
             stage="Envio alternativo"
             sent,why=udp:sendto(packet,"255.255.255.255",9)
         end
@@ -4316,6 +4346,14 @@ function DigitalClock:_sendWol()
     end)
     if udp then pcall(udp.close,udp) end
     if ok then
+        local current=self:_wolRoute()
+        if not wolSameRoute(route,current) then
+            self:_observeWolRoute(current)
+            -- Datagram was accepted; never replay it on the new route.
+            self:_wolStatus(entry.ip and "Rede alterada; verificando" or "Comando enviado")
+            self:_queueWolCheck(15)
+            return
+        end
         if entry.ip then
             self.wol_boot_start=now;self.wol_misses=0
             self:_wolStatus("Inicializando")
@@ -4325,6 +4363,7 @@ function DigitalClock:_sendWol()
         end
     else
         logger.warn("Kindle Smart Display: Wake-on-LAN UDP failed",stage,err)
+        self:_observeWolRoute(self:_wolRoute())
         self.wol_boot_start=nil;self:_wolStatus("Falha UDP · "..(stage or "Inicializar"))
         self:_queueWolCheck(15)
     end
@@ -4342,6 +4381,7 @@ function DigitalClock:_verifyWol()
         self:_queueWolCheck(15)
     end
     local route,reason=self:_wolRoute()
+    self:_observeWolRoute(route)
     if not route then unavailable(reason);return end
     local ip=privateMagicIP(entry.ip)
     if not ip or ip:sub(1,#route.prefix)~=route.prefix then unavailable("Rede diferente do cadastro");return end
@@ -4360,14 +4400,21 @@ function DigitalClock:_verifyWol()
     callback=function()
         if self.wol_poll~=callback then return end
         local current=self:_wolVisible() and not self.wol_dialog and self:_wolRoute()
-        if self.wol_device~=entry or not current or current.iface~=route.iface or current.prefix~=route.prefix then
+        if self.wol_device~=entry or not wolSameRoute(route,current) then
             self:_cancelWolProbe()
-            if self:_wolVisible() and not self.wol_dialog then unavailable("Rede alterada; verificando") end
+            if self:_wolVisible() and not self.wol_dialog then
+                self:_observeWolRoute(current);unavailable("Rede alterada; verificando")
+            end
             return
         end
         local done,payload=self:_pollReadWorker("wol")
         if done then
             self.wol_pid,self.wol_fd,self.wol_poll=nil,nil,nil
+            -- Reject a completed old-route probe even if the old ARP entry remains.
+            current=self:_wolRoute()
+            if not wolSameRoute(route,current) then
+                self:_observeWolRoute(current);unavailable("Rede alterada; verificando");return
+            end
             local observed=magicARP(current)[ip]
             if observed and observed~=entry.mac then unavailable("IP pertence a outro dispositivo")
             else self:_wolProbeResult(payload=="OK" and observed==entry.mac) end
@@ -6917,7 +6964,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.24",870,710,121,36,19,false,"right")
+        label("V1.10.25",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -7013,7 +7060,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.24",870,710,121,36,19,false,"right")
+        text("V1.10.25",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -7816,7 +7863,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.24","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V1.10.25","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
