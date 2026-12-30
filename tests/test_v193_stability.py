@@ -15,12 +15,10 @@ assert 'ssl.https' not in src and '--insecure' not in src
 hour_select=src[src.index('        local hours={};local now=os.date'):src.index('        if #hours==0 then')]
 parts=[r'''
 local DigitalClock={}
-local now=1800000000
-local os={time=function() return now end,date=function(fmt,stamp)
-    if fmt=="%Y-%m-%d" then return "2026-12-19" end
-    if fmt=="%Y-%m-%dT%H:00" then return "2026-12-19T22:00" end
-    return "22:00"
-end}
+local real_os=os
+local now=real_os.time{year=2026,month=12,day=19,hour=22,min=0,sec=0}
+local os={time=function(t) if t then return real_os.time(t) end;return now end,
+    date=function(fmt,stamp) return real_os.date(fmt,stamp or now) end}
 local queue={}
 local UIManager={scheduleIn=function(_,delay,callback) queue[callback]=delay end}
 local errno,alive,closed,killed=0,true,0,0
@@ -82,7 +80,17 @@ assert(d:_startReadWorker("wol",function()end,8))
 complete,payload=d:_pollReadWorker("wol");assert(complete and not payload and killed==4)
 alive=false;cb=assert(next(queue));queue[cb]=nil;cb()
 print("OK: framed data, EAGAIN, EOF, truncated/oversize rejection, nonblocking cancellation and one retired worker")
-local good="3\tNublado\nC|22|3|16|30|23|78|12|360|1\nH|2026-12-19T22:00|22|3|0\nH|2026-12-19T23:00|21|3|0\nH|2026-12-20T00:00|20|3|0\nD|2026-12-19|16|30|3|100"
+-- Complete producer-shaped fixture; retain malformed/duplicate/old-date checks.
+local lines={"3\tNublado","C|22|3|16|30|23|78|12|360|1"}
+for i=0,47 do
+    local at=real_os.time{year=2026,month=12,day=19+math.floor(i/24),hour=i%24,min=0,sec=0}
+    lines[#lines+1]="H|"..real_os.date("%Y-%m-%dT%H:00",at).."|22|3|0"
+end
+for i=0,6 do
+    local at=real_os.time{year=2026,month=12,day=19+i,hour=12}
+    lines[#lines+1]="D|"..real_os.date("%Y-%m-%d",at).."|16|30|3|100"
+end
+local good=table.concat(lines,"\n")
 assert(d:_parseForecast(good,now))
 local f=d.forecast
 assert(not d:_parseForecast(good:gsub("78","999"),now) and d.forecast==f)
