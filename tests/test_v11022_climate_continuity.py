@@ -18,8 +18,10 @@ pre = r'''
 local DigitalClock,UIManager={},{}
 local WEATHER_RETRY,WEATHER_CITY=300,"São Paulo"
 local now=os.time{year=2026,month=12,day=31,hour=23,min=59,sec=0}
-local real_time=os.time
-local os=setmetatable({time=function(t) if t then return real_time(t) end;return now end},{__index=os})
+local real_time,real_date=os.time,os.date
+-- Use one simulated civil time for both os.time and implicit os.date.
+local os=setmetatable({time=function(t) if t then return real_time(t) end;return now end,
+    date=function(fmt,t) return real_date(fmt,t or now) end},{__index=os})
 local queue={}
 function UIManager:scheduleIn(delay,cb) assert(not queue[cb],"duplicate callback");queue[cb]=delay end
 function UIManager:unschedule(cb) if cb then queue[cb]=nil end end
