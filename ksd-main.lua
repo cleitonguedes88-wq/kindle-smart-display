@@ -1,4 +1,4 @@
--- Kindle Smart Display — V1.10.30 (base V1.10.29; smooth vector-derived icons, stage 5).
+-- Kindle Smart Display — V2.0.0 (base V1.10.30; final qualified release).
 -- Digital Clock plugin for KOReader, adapted for a monochrome flip-card clock.
 -- Based on DucNg/digitalclock.koplugin (AGPL-3.0).
 -- Preserves KOReader's localized date, Kindle power management, battery
@@ -7176,7 +7176,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         icon("ksd_chevron",490,715,30,false,0)
         outline(600,701,262,45,12,2,soft)
         label("Buscar atualizações",606,701,250,45,21,true)
-        label("V1.10.30",870,710,121,36,19,false,"right")
+        label("V2.0.0",870,710,121,36,19,false,"right")
         return
     end
     if self.settings_open then
@@ -7272,7 +7272,7 @@ function DigitalClock:_paintDisplay(bb,x,y)
         text("⌃",470,708,84,44,25,true)
         if editorial then line(600,749,262) else frame(600,711,262,39,14) end
         text("Buscar atualizações",606,711,250,39,21,true)
-        text("V1.10.30",870,710,121,36,19,false,"right")
+        text("V2.0.0",870,710,121,36,19,false,"right")
         return
     end
     if self.page==1 then
@@ -8075,7 +8075,7 @@ end
 function DigitalClock:_showLocalAudit()
     local ok,lfs=pcall(require,"libs/libkoreader-lfs")
     local loader=package.loaded.pluginloader
-    local lines={"Kindle Smart Display V1.10.30","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
+    local lines={"Kindle Smart Display V2.0.0","Consulta local · nenhum envio pela rede","","Tema: "..self:_themeSpec().name}
     local runtime_ok=pcall(localAuditRuntime,lines,G_reader_settings,loader)
     if not runtime_ok then lines[#lines+1]="Diagnóstico de execução indisponível." end
     local stats=self.visual_stats
