@@ -131,7 +131,16 @@ local function cfg(d,page)
     d.settings_open=page>=6;d.theme_picker=page==7;d.page=(page>=6 and 1 or page)
 end
 local function serialized(bb)
-    return table.concat(bb.calls,"\n"):gsub("V1%.10%.%d+","V1.10.X")
+    local normalized={}
+    for _,call in ipairs(bb.calls) do
+        local x,y,w,h,c,txt,sz,bold=call:match("^T\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)$")
+        -- Version text width changes at a major release. Compare its right
+        -- edge, vertical bounds, color, font and weight; retain all other calls.
+        if txt and (txt:match("^V1%.10%.%d+$") or txt=="V2.0.0") then
+            normalized[#normalized+1]=table.concat({"T",tonumber(x)+tonumber(w),y,"VERSION_WIDTH",h,c,"VERSION",sz,bold},"\t")
+        else normalized[#normalized+1]=call:gsub("V1%.10%.%d+","V1.10.X") end
+    end
+    return table.concat(normalized,"\n")
 end
 local function dump(bb,page)
     local path=os.getenv("KSD_EDITORIAL_DUMP")
