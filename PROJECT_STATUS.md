@@ -1,6 +1,7 @@
 # Registro de continuidade — Kindle Smart Display
 
 **Atualizado em:** 31/12/2026, horário de Brasília.  
+**Estado atual:** V2.0.0/64 publicada e instalação confirmada pelo proprietário; plano revisado V2.0 concluído. Consultar a seção de encerramento ao final para limites da validação.
 **Diretrizes operacionais:** [AGENTS.md](AGENTS.md).
 
 Este registro não substitui a verificação da versão instalada no Kindle e do manifesto atual no GitHub. Atualizar após cada aprovação, instalação, falha relevante ou mudança de escopo.
@@ -43,7 +44,7 @@ Este registro não substitui a verificação da versão instalada no Kindle e do
 | V1.10.28 | 61 | Recursos do renderizador: data civil memoizada, paleta por rasterização e limite defensivo BB8; assinatura protegida e 6/6 checks, PR #147 integrado. OTA disponível em 30/12/2026; funcionamento confirmado pelo proprietário. |
 | V1.10.29 | 62 | Consultas de status otimizadas; assinatura protegida e 6/6 verificações, PR #151 integrado. Instalação confirmada por relato do proprietário em 30/12/2026; revalidação visual integral e qualificação RC1 pendentes. |
 | V1.10.30 | 63 | 32 ícones redesenhados e suavizados; assinatura protegida e 6/6 checks, PR #156 integrado; OTA disponível em 31/12/2026. Instalação confirmada por relato do proprietário; avaliação visual integral ainda não discriminada. |
-| V2.0.0 | 64 | RC1 aprovada por relato do proprietário; assinatura protegida e 6/6 verificações GitHub, PR #162 integrado. Publicada via OTA pessoal em 31/12/2026. Instalação e confirmação final no Kindle pendentes. |
+| V2.0.0 | 64 | RC1 aprovada por relato do proprietário; assinatura protegida e 6/6 verificações GitHub, PR #162 integrado. Publicada via OTA pessoal e instalação confirmada pelo proprietário em 31/12/2026. Ciclo V2.0 concluído; sem ensaio de 72 h. |
 
 - Base OTA V1.10.4: SHA-256 `aa184f92a9fd28ae8da300cc57ce4b889c669c0faf0c76d917e77c9e1cb46eac`.
 - Candidato V1.10.5: commit `b4a3703b1f84aaccbd8f11af0b790719f859aa8e`; SHA-256 `a140fdb786dc6634543bcc0dcfdec9e390ec94969eef1893bc67dbf44c46e0e3`.
@@ -496,3 +497,19 @@ Proprietário aprovou a assinatura protegida e informou conclusão. [PR #160](ht
 [Solicitação #161](https://github.com/cleitonguedes88-wq/kindle-smart-display/issues/161), [execução protegida 53017266123](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/53017266123) aprovada e concluída, preview e assinatura com sucesso. Manifesto SHA-256 `ad6b52c75a4be21c364b8a9663e8878ccc2a2dea6017bfa12472906646762d2c`, expiração 1801333792, base principal V1.10.30/63 e 12 autorizações exatas V1.10.18–29, digest `cc07347e1e28819add24588d2a40c1ba913d4ba548feb96ebcd890cdb9800ffa`. Treze assinaturas RSA-3072 verificadas no workflow protegido e CI nativo. Verificação local do manifesto/candidata/digest do conjunto, manifesto principal e dez transições aprovadas com OpenSSL e chave pública fixada; duas assinaturas alternativas recodificadas pelo conector descartadas localmente (bases iniciadas 9b564d e f7e737), verificadas nativamente. [PR #162](https://github.com/cleitonguedes88-wq/kindle-smart-display/pull/162) integrado em `79089f2088ea3103e2f24401ee573f8cd159a677` após [6/6 verificações](https://github.com/cleitonguedes88-wq/kindle-smart-display/actions/runs/53017696016), head assinado `bec5cb372474c74f81e3a1299cb0acc6926bb0ce`. Todos os 28 blobs (manifestos, assinaturas, payload e chave) conferidos em main contra a branch assinada, zero divergências; manifesto blob `cdd2c60844d3bd84bc54265c1f91935ea37c396c`, payload blob `76fb837a40348c7fe2638c4b278bb720aa71e437`. 55/55 suítes LuaJIT no CI final e 21/21 testes de infraestrutura. ENOSPC real em tmpfs aprovado localmente; ensaio opcional ignorado no CI por montagem privada indisponível, testes obrigatórios de interrupção/limite de arquivo aprovados. Sem GitHub Release, sem USB, sem busca automática, sem alteração do fluxo OTA/proteção ou novos recursos.
 
 Etapas 1–6 concluídas para continuidade conforme plano revisado, validação geral e ensaios registrados. Etapa 7: pacote assinado, publicado e verificado; falta confirmação física da instalação final. Proprietário deve tocar Buscar atualizações no Kindle e confirmar versão V2.0.0 e funcionamento normal. V1.10.30 é última instalada confirmada até a resposta. Por decisão do proprietário, teste de 72 h dispensado, sem comprovação de estabilidade prolongada ou ausência absoluta de falhas. Não declarar a etapa 7 encerrada antes da confirmação no Kindle. Após a confirmação, registrar encerramento da V2.0.0; manter manutenção corretiva e decisões de escopo futuras separadas.
+
+
+## Encerramento do ciclo V2.0.0 — instalação confirmada (31/12/2026)
+
+Após orientação para instalar a versão final pelo botão Buscar atualizações via Wi-Fi, o proprietário respondeu "Instalei". Instalação física confirmada por relato, sem inspeção independente do dispositivo ou novo relato individual de funcionalidade após a atualização. A confirmação geral de telas, temas e funções ocorreu na RC1 V1.10.30, cujo código de comportamento foi preservado byte a byte na V2.0.0; somente identificação de versão foi alterada. Manifesto do canal main conferido em sequência 64, SHA-256 do payload `970d73a0cc02a6841f8ef82dbf29f72a3c07c48ea6c41e3092ee1b7f19bc1fa9`, blob `76fb837a40348c7fe2638c4b278bb720aa71e437`, manifesto blob `cdd2c60844d3bd84bc54265c1f91935ea37c396c`. V2.0.0 é a última versão instalada confirmada.
+
+Checklist final do plano revisado:
+- [x] Calendário e 19 temas comemorativos.
+- [x] Segurança, manutenção e recuperação OTA (ensaios controlados e fluxo normal no Kindle).
+- [x] Continuidade funcional: clima, iluminação, cenas, dispositivos, preferências, brilho e Wake-on-LAN somente a partir de desligado.
+- [x] Otimização de tamanho, recursos de pintura, temporizadores e consultas.
+- [x] Revalidação visual, 32 ícones refinados e confirmação geral do proprietário.
+- [x] Qualificação RC1: 55/55 suítes, 21/21 testes de infraestrutura, 6/6 verificações GitHub, recuperação controlada e confirmação geral física.
+- [x] Publicação V2.0.0, assinatura protegida, integração e instalação por OTA confirmada.
+
+Sete etapas concluídas conforme o escopo revisado e encerramento do ciclo de desenvolvimento V2.0. Não se declara o teste de 72 horas aprovado — foi expressamente dispensado — nem ausência absoluta de falhas, durabilidade física ou estabilidade contínua medida. Manutenção corretiva e novas funcionalidades somente como nova frente de trabalho com autorização do proprietário, preservando identidade, segurança e preferências vigentes. Nenhuma alteração de código, manifesto, infraestrutura ou frequência de atualização neste registro.
