@@ -135,7 +135,7 @@ end
 local function serialized(bb)
     local normalized={}
     for _,call in ipairs(bb.calls) do
-        if call:find("V1%.10%.%d+") then
+        if call:find("V1%.10%.%d+") or call:find("\tV2%.0%.0\t") then
             -- The wider version label legitimately changes its measured box.
             normalized[#normalized+1]="VERSION"
         else normalized[#normalized+1]=call end
